@@ -74,6 +74,7 @@ export class UIManager {
     touchTauntBtn: HTMLElement;
     touchGasBtn: HTMLElement;
     autoAccelBtn: HTMLElement;
+    hudSensBtn: HTMLElement;
     minimapCanvas: HTMLCanvasElement;
     minimapCtx: CanvasRenderingContext2D;
     centerStage: HTMLElement;
@@ -103,11 +104,11 @@ export class UIManager {
     });
     this.root.appendChild(this.audioBtn);
 
-    // Quick steering sensitivity settings button (shown on menu screens; during racing use Pause menu!)
+    // Quick steering sensitivity pill button (visible on menu screens; in-race HUD has its own live pill!)
     this.settingsBtn = document.createElement('button');
     this.settingsBtn.className = 'global-settings-btn';
-    this.settingsBtn.title = '转向灵敏度与操控设置';
-    this.settingsBtn.innerHTML = ICON_SETTINGS;
+    this.settingsBtn.title = '调整转向灵敏度';
+    this.settingsBtn.innerHTML = `${ICON_SETTINGS}<span class="settings-btn-text">灵敏度 1.0×</span>`;
     this.settingsBtn.addEventListener('click', () => this.openStandaloneSettingsModal());
     this.root.appendChild(this.settingsBtn);
 
@@ -121,6 +122,11 @@ export class UIManager {
 
   public setSensitivity(value: number): void {
     this.sensitivity = value;
+    const textEl = this.settingsBtn?.querySelector('.settings-btn-text');
+    if (textEl) textEl.textContent = `灵敏度 ${value.toFixed(1)}×`;
+    if (this.hudRefs?.hudSensBtn) {
+      this.hudRefs.hudSensBtn.textContent = `🎛 ${value.toFixed(1)}×`;
+    }
   }
 
   public setTouchOptions(isTouchMode: boolean, autoAccel: boolean): void {
@@ -415,6 +421,9 @@ export class UIManager {
             <span class="hud-pill-label">TIME</span>
             <span class="hud-pill-val" id="hud-time-val">00:00.0</span>
           </div>
+          <button class="hud-sens-btn" id="btn-hud-sens" title="调整转向灵敏度">
+            🎛 ${this.sensitivity.toFixed(1)}×
+          </button>
           <button class="hud-auto-btn ${this.autoAccel ? 'on' : ''}" id="btn-auto-accel" title="切换自动加速">
             ${this.autoAccel ? '⚡自动加速' : '手动油门'}
           </button>
@@ -492,6 +501,7 @@ export class UIManager {
       touchTauntBtn: this.screenContainer.querySelector('#touch-taunt-btn')!,
       touchGasBtn: this.screenContainer.querySelector('#touch-gas-btn')!,
       autoAccelBtn: this.screenContainer.querySelector('#btn-auto-accel')!,
+      hudSensBtn: this.screenContainer.querySelector('#btn-hud-sens')!,
       minimapCanvas,
       minimapCtx: minimapCanvas.getContext('2d')!,
       centerStage: this.screenContainer.querySelector('#hud-center-stage')!,
@@ -500,6 +510,14 @@ export class UIManager {
     this.screenContainer
       .querySelector('#btn-hud-pause')
       ?.addEventListener('click', () => this.callbacks.onTogglePause());
+
+    this.hudRefs.hudSensBtn.addEventListener('click', () => {
+      if (this.currentState === 'RACING') {
+        this.callbacks.onTogglePause();
+      } else {
+        this.openStandaloneSettingsModal();
+      }
+    });
 
     this.hudRefs.autoAccelBtn.addEventListener('click', () => {
       this.callbacks.onToggleAutoAccel?.();
@@ -594,25 +612,29 @@ export class UIManager {
     return `
       <div class="sens-box">
         <div class="sens-header">
-          <span>🎮 转向灵敏度</span>
+          <span>🎮 转向灵敏度（触屏 / 键盘）</span>
           <span class="sens-value-badge"><strong id="sens-val-text">${this.sensitivity.toFixed(1)}×</strong> · <span id="sens-tier-text">${label}</span></span>
         </div>
-        <input
-          type="range"
-          id="sens-range-input"
-          class="sens-slider"
-          min="0.5"
-          max="1.8"
-          step="0.1"
-          value="${this.sensitivity.toFixed(1)}"
-        />
+        <div class="sens-slider-row">
+          <button type="button" class="sens-step-btn" id="sens-dec-btn" aria-label="降低灵敏度">−</button>
+          <input
+            type="range"
+            id="sens-range-input"
+            class="sens-slider"
+            min="0.5"
+            max="1.8"
+            step="0.1"
+            value="${this.sensitivity.toFixed(1)}"
+          />
+          <button type="button" class="sens-step-btn" id="sens-inc-btn" aria-label="提高灵敏度">+</button>
+        </div>
         <div class="sens-presets">
           <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 0.7) < 0.05 ? 'active' : ''}" data-sens="0.7">柔和 0.7×</button>
           <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 1.0) < 0.05 ? 'active' : ''}" data-sens="1.0">标准 1.0×</button>
           <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 1.4) < 0.05 ? 'active' : ''}" data-sens="1.4">灵敏 1.4×</button>
         </div>
         <div class="sens-auto-row">
-          <span>⚡ 自动加速（推荐触屏开启）</span>
+          <span>⚡ 自动加速（手机推荐开启）</span>
           <button type="button" class="sens-toggle-btn ${this.autoAccel ? 'on' : ''}" id="modal-auto-toggle">
             ${this.autoAccel ? '已开启 ON' : '已关闭 OFF'}
           </button>
@@ -623,6 +645,8 @@ export class UIManager {
 
   private bindSensitivityControls(container: HTMLElement): void {
     const slider = container.querySelector<HTMLInputElement>('#sens-range-input');
+    const decBtn = container.querySelector<HTMLButtonElement>('#sens-dec-btn');
+    const incBtn = container.querySelector<HTMLButtonElement>('#sens-inc-btn');
     const valText = container.querySelector<HTMLElement>('#sens-val-text');
     const tierText = container.querySelector<HTMLElement>('#sens-tier-text');
     const presets = container.querySelectorAll<HTMLButtonElement>('.sens-preset-btn');
@@ -630,7 +654,7 @@ export class UIManager {
 
     const applyVal = (v: number) => {
       const rounded = Math.round(Math.max(0.5, Math.min(1.8, v)) * 10) / 10;
-      this.sensitivity = rounded;
+      this.setSensitivity(rounded);
       if (slider) slider.value = rounded.toFixed(1);
       if (valText) valText.textContent = `${rounded.toFixed(1)}×`;
       if (tierText) {
@@ -646,6 +670,12 @@ export class UIManager {
     slider?.addEventListener('input', () => {
       applyVal(Number.parseFloat(slider.value));
     });
+    slider?.addEventListener('change', () => {
+      applyVal(Number.parseFloat(slider.value));
+    });
+
+    decBtn?.addEventListener('click', () => applyVal(this.sensitivity - 0.1));
+    incBtn?.addEventListener('click', () => applyVal(this.sensitivity + 0.1));
 
     presets.forEach((btn) => {
       btn.addEventListener('click', () => {
