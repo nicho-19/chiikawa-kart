@@ -148,9 +148,11 @@ class ParticleLayer {
 
   public update(dt: number): void {
     const dampBase = Math.pow(0.95, dt * 60);
+    let anyChanged = false;
     for (let i = 0; i < this.maxCount; i++) {
       const s = this.slots[i];
       if (!s.active) continue;
+      anyChanged = true;
 
       s.age += dt;
       if (s.age >= s.life) {
@@ -184,6 +186,7 @@ class ParticleLayer {
       this.alphas[i] = s.alphaStart * (1 - t * t);
     }
 
+    if (!anyChanged) return;
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
@@ -211,12 +214,12 @@ export class ParticleSystem {
   private readonly tmpVel = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
 
-  constructor() {
+  constructor(lowPower = false) {
     const tex = getProceduralTextures();
     // Use NormalBlending for stars too so colorful storybook stars stay crisp & never wash out white!
-    this.glowLayer = new ParticleLayer(850, tex.particleGlow, true);
-    this.starLayer = new ParticleLayer(750, tex.particleStar, false);
-    this.smokeLayer = new ParticleLayer(600, tex.particleSmoke, false);
+    this.glowLayer = new ParticleLayer(lowPower ? 300 : 800, tex.particleGlow, true);
+    this.starLayer = new ParticleLayer(lowPower ? 280 : 720, tex.particleStar, false);
+    this.smokeLayer = new ParticleLayer(lowPower ? 200 : 560, tex.particleSmoke, false);
 
     this.group.add(this.smokeLayer.points);
     this.group.add(this.starLayer.points);

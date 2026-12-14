@@ -29,7 +29,10 @@ function finalizeTexture(
   if (options.repeatX !== undefined || options.repeatY !== undefined) {
     tex.repeat.set(options.repeatX ?? 1, options.repeatY ?? 1);
   }
-  tex.anisotropy = 8;
+  const isCoarse =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)').matches || /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent));
+  tex.anisotropy = isCoarse ? 2 : 8;
   tex.needsUpdate = true;
   return tex;
 }

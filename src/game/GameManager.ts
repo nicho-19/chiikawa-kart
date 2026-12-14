@@ -4,7 +4,7 @@ import { ALL_CHARACTER_IDS, CHARACTERS } from '../data/characters';
 import { TRACKS } from '../data/tracks';
 import { CameraController } from '../engine/CameraController';
 import { ParticleSystem } from '../engine/ParticleSystem';
-import { GameRenderer } from '../engine/Renderer';
+import { detectMobileDevice, GameRenderer, QualityPreset } from '../engine/Renderer';
 import { AIController } from '../entities/AIController';
 import { KartController, KartEvents } from '../entities/KartController';
 import { ItemEvents, ItemSystem } from '../items/ItemSystem';
@@ -63,6 +63,7 @@ export class GameManager {
     (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
   private autoAccel = this.isTouchMode;
   private steerSensitivity = this.loadSavedSensitivity();
+  private qualityPreset: QualityPreset = this.loadSavedQuality();
   private prevDriftDown = false;
   private prevItemDown = false;
   private prevTauntDown = false;
@@ -72,7 +73,12 @@ export class GameManager {
     this.audio = new AudioEngine();
 
     const tempScene = new THREE.Scene();
-    this.renderer = new GameRenderer(canvas, tempScene, this.cameraCtrl.camera);
+    this.renderer = new GameRenderer(
+      canvas,
+      tempScene,
+      this.cameraCtrl.camera,
+      this.qualityPreset
+    );
 
     this.showcaseScene = new ShowcaseScene(this.renderer);
     this.podiumScene = new PodiumScene(this.renderer);
@@ -152,9 +158,19 @@ export class GameManager {
           this.playerKart.steerSensitivity = clamped;
         }
       },
+      onToggleQuality: () => {
+        this.audio.playUiClick();
+        const next: QualityPreset = this.qualityPreset === 'performance' ? 'high' : 'performance';
+        this.qualityPreset = next;
+        this.saveQuality(next);
+        this.renderer.setQuality(next);
+        this.ui.setQuality(next);
+        return next;
+      },
     });
     this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
     this.ui.setSensitivity(this.steerSensitivity);
+    this.ui.setQuality(this.qualityPreset);
 
     this.bindEvents();
     this.exposeDebugHook();
@@ -311,13 +327,14 @@ export class GameManager {
       exposure: cfg.exposure,
     });
 
-    this.spline = new TrackSpline(cfg, 1080);
+    const lowPower = this.qualityPreset === 'performance';
+    this.spline = new TrackSpline(cfg, lowPower ? 840 : 1080);
     this.ui.setTrackSpline(this.spline);
 
-    this.trackBuilder = new TrackSceneBuilder(this.spline);
+    this.trackBuilder = new TrackSceneBuilder(this.spline, lowPower);
     this.raceScene.add(this.trackBuilder.root);
 
-    this.particles = new ParticleSystem();
+    this.particles = new ParticleSystem(lowPower);
     this.raceScene.add(this.particles.group);
 
     this.itemSystem = new ItemSystem(this.spline);
@@ -961,6 +978,24 @@ export class GameManager {
   private saveSensitivity(value: number): void {
     try {
       window.localStorage.setItem('chiikawa_kart_sensitivity', value.toFixed(1));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  private loadSavedQuality(): QualityPreset {
+    try {
+      const raw = window.localStorage.getItem('chiikawa_kart_quality');
+      if (raw === 'performance' || raw === 'high') return raw;
+    } catch {
+      // Ignore storage errors
+    }
+    return detectMobileDevice() ? 'performance' : 'high';
+  }
+
+  private saveQuality(q: QualityPreset): void {
+    try {
+      window.localStorage.setItem('chiikawa_kart_quality', q);
     } catch {
       // Ignore storage errors
     }

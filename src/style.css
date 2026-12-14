@@ -1447,6 +1447,28 @@ body,
     display: inline-flex;
     align-items: center;
   }
+  /* Eliminate expensive per-frame compositor backdrop-filter blurs over WebGL on mobile GPUs! */
+  .feature-pill,
+  .select-panel,
+  .select-track-screen,
+  .hud-minimap-card,
+  .hud-controls-bar,
+  .pause-overlay,
+  .results-panel,
+  .steer-pad,
+  .touch-btn {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .hud-minimap-card {
+    background: rgba(28, 34, 68, 0.72);
+  }
+  .steer-pad {
+    background: linear-gradient(180deg, rgba(255, 253, 248, 0.76), rgba(235, 242, 255, 0.66));
+  }
+  .pause-overlay {
+    background: rgba(24, 28, 62, 0.64);
+  }
 }
 
 .touch-left-zone {

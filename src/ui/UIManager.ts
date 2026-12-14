@@ -36,6 +36,7 @@ export interface UICallbacks {
   onTouchSteer?: (axis: number) => void;
   onToggleAutoAccel?: () => boolean;
   onChangeSensitivity?: (value: number) => void;
+  onToggleQuality?: () => 'performance' | 'high';
 }
 
 export class UIManager {
@@ -53,6 +54,8 @@ export class UIManager {
   private isTouchMode = false;
   private autoAccel = false;
   private sensitivity = 1.0;
+  private quality: 'performance' | 'high' = 'performance';
+  private minimapFrameSkip = 0;
 
   // Cached HUD DOM references for 60FPS zero-layout-thrash updates
   private hudRefs: {
@@ -127,6 +130,10 @@ export class UIManager {
     if (this.hudRefs?.hudSensBtn) {
       this.hudRefs.hudSensBtn.textContent = `🎛 ${value.toFixed(1)}×`;
     }
+  }
+
+  public setQuality(q: 'performance' | 'high'): void {
+    this.quality = q;
   }
 
   public setTouchOptions(isTouchMode: boolean, autoAccel: boolean): void {
@@ -639,6 +646,12 @@ export class UIManager {
             ${this.autoAccel ? '已开启 ON' : '已关闭 OFF'}
           </button>
         </div>
+        <div class="sens-auto-row" style="margin-top:8px">
+          <span>🚀 画面性能模式</span>
+          <button type="button" class="sens-toggle-btn ${this.quality === 'performance' ? 'on' : ''}" id="modal-quality-toggle">
+            ${this.quality === 'performance' ? '流畅高帧（推荐手机）' : '高清泛光（电脑）'}
+          </button>
+        </div>
       </div>
     `;
   }
@@ -651,6 +664,7 @@ export class UIManager {
     const tierText = container.querySelector<HTMLElement>('#sens-tier-text');
     const presets = container.querySelectorAll<HTMLButtonElement>('.sens-preset-btn');
     const autoBtn = container.querySelector<HTMLButtonElement>('#modal-auto-toggle');
+    const qualityBtn = container.querySelector<HTMLButtonElement>('#modal-quality-toggle');
 
     const applyVal = (v: number) => {
       const rounded = Math.round(Math.max(0.5, Math.min(1.8, v)) * 10) / 10;
@@ -687,6 +701,12 @@ export class UIManager {
       const next = this.callbacks.onToggleAutoAccel?.() ?? !this.autoAccel;
       autoBtn.classList.toggle('on', next);
       autoBtn.textContent = next ? '已开启 ON' : '已关闭 OFF';
+    });
+
+    qualityBtn?.addEventListener('click', () => {
+      const next = this.callbacks.onToggleQuality?.() ?? this.quality;
+      qualityBtn.classList.toggle('on', next === 'performance');
+      qualityBtn.textContent = next === 'performance' ? '流畅高帧（推荐手机）' : '高清泛光（电脑）';
     });
   }
 
@@ -943,8 +963,11 @@ export class UIManager {
       h.centerStage.innerHTML = html;
     }
 
-    // Minimap update
-    this.drawLiveMinimap(h.minimapCanvas, h.minimapCtx, snap.minimapRacers);
+    // Minimap update (throttle to 30FPS on mobile performance mode for smoother GPU compositing)
+    this.minimapFrameSkip = (this.minimapFrameSkip + 1) % (this.quality === 'performance' ? 2 : 1);
+    if (this.minimapFrameSkip === 0) {
+      this.drawLiveMinimap(h.minimapCanvas, h.minimapCtx, snap.minimapRacers);
+    }
   }
 
   private drawLiveMinimap(

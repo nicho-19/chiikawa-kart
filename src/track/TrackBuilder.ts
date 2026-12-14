@@ -2,24 +2,10 @@ import * as THREE from 'three';
 import { getProceduralTextures } from '../textures/ProceduralTextures';
 import { TrackSpline } from './TrackSpline';
 
-interface AnimatedCloud {
-  mesh: THREE.Group;
-  speed: number;
-  baseY: number;
-  phase: number;
-}
-
 interface AnimatedBalloon {
   mesh: THREE.Group;
   baseY: number;
   phase: number;
-}
-
-interface AnimatedSpectator {
-  mesh: THREE.Group;
-  baseY: number;
-  phase: number;
-  speed: number;
 }
 
 interface TurnSignItem {
@@ -27,23 +13,54 @@ interface TurnSignItem {
   phase: number;
 }
 
+interface InstancedCloudPuff {
+  index: number;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  speed: number;
+  phase: number;
+}
+
+interface InstancedSpectatorEntry {
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  rotY: number;
+  phase: number;
+  speed: number;
+}
+
 export class TrackSceneBuilder {
   public readonly root = new THREE.Group();
   private readonly spline: TrackSpline;
+  private readonly lowPower: boolean;
 
   private boostMaterials: THREE.MeshStandardMaterial[] = [];
-  private clouds: AnimatedCloud[] = [];
   private balloons: AnimatedBalloon[] = [];
   private windmillBlades: THREE.Object3D[] = [];
   private starRings: THREE.Object3D[] = [];
   private floatingCandies: Array<{ obj: THREE.Object3D; baseY: number; phase: number; rotSpeed: number }> = [];
-  private spectators: AnimatedSpectator[] = [];
   private turnSigns: TurnSignItem[] = [];
   private startLightMeshes: THREE.Mesh[] = [];
   private ambientPetals: THREE.Points | null = null;
 
-  constructor(spline: TrackSpline) {
+  // Batched InstancedMesh dynamic animators (massive mobile FPS win!)
+  private cloudInst: THREE.InstancedMesh | null = null;
+  private cloudPuffs: InstancedCloudPuff[] = [];
+
+  private spectatorHoodInst: THREE.InstancedMesh | null = null;
+  private spectatorFaceInst: THREE.InstancedMesh | null = null;
+  private spectatorEntries: InstancedSpectatorEntry[] = [];
+
+  private readonly tmpDummy = new THREE.Object3D();
+
+  constructor(spline: TrackSpline, lowPower = false) {
     this.spline = spline;
+    this.lowPower = lowPower;
     this.buildAll();
   }
 
@@ -75,7 +92,7 @@ export class TrackSceneBuilder {
 
   private buildSkyDome(isNight: boolean): void {
     const tex = getProceduralTextures();
-    const skyGeo = new THREE.SphereGeometry(920, 32, 24);
+    const skyGeo = new THREE.SphereGeometry(920, 24, 16);
     const skyMat = new THREE.MeshBasicMaterial({
       map: isNight ? tex.skyNight : tex.skyDay,
       side: THREE.BackSide,
@@ -89,9 +106,8 @@ export class TrackSceneBuilder {
 
   private buildMeadowGround(): void {
     const tex = getProceduralTextures();
-
-    // Expansive rolling meadow floor sized cleanly for the 2050m track!
-    const groundGeo = new THREE.PlaneGeometry(1650, 1650, 84, 84);
+    const segs = this.lowPower ? 44 : 76;
+    const groundGeo = new THREE.PlaneGeometry(1650, 1650, segs, segs);
     groundGeo.rotateX(-Math.PI / 2);
 
     const posAttr = groundGeo.attributes.position as THREE.BufferAttribute;
@@ -114,7 +130,7 @@ export class TrackSceneBuilder {
 
     const groundMat = new THREE.MeshStandardMaterial({
       map: tex.meadowGrass,
-      bumpMap: tex.meadowGrassBump,
+      bumpMap: this.lowPower ? null : tex.meadowGrassBump,
       bumpScale: 0.14,
       roughness: 0.94,
       metalness: 0.0,
@@ -123,45 +139,46 @@ export class TrackSceneBuilder {
     ground.receiveShadow = true;
     this.root.add(ground);
 
-    // Scenic sparkling storybook river flowing beneath the high wooden bridge (x ≈ 330, z ≈ 140)!
+    // Sparkling storybook river flowing beneath the high wooden bridge
     const riverGeo = new THREE.PlaneGeometry(240, 62);
     riverGeo.rotateX(-Math.PI / 2);
-    const riverMat = new THREE.MeshStandardMaterial({
-      color: '#79CCF2',
-      roughness: 0.24,
-      metalness: 0.12,
-    });
-    const river = new THREE.Mesh(riverGeo, riverMat);
+    const river = new THREE.Mesh(
+      riverGeo,
+      new THREE.MeshStandardMaterial({ color: '#79CCF2', roughness: 0.28, metalness: 0.1 })
+    );
     river.position.set(330, 0.2, 145);
     river.rotation.y = 0.22;
-    river.receiveShadow = true;
     this.root.add(river);
 
-    // Smooth rounded storybook pastel hill silhouettes around the horizon (replaces harsh cones!)
-    const hillColors = ['#93D6A4', '#8AC7BD', '#A0D4DC'];
+    // Batched InstancedMesh for all 20 rounded pastel distant hills (1 DrawCall!)
+    const hillGeo = new THREE.SphereGeometry(1, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.55);
+    const hillMat = new THREE.MeshStandardMaterial({ roughness: 0.94 });
+    const hillInst = new THREE.InstancedMesh(hillGeo, hillMat, 20);
+    const hillColors = [
+      new THREE.Color('#93D6A4'),
+      new THREE.Color('#8AC7BD'),
+      new THREE.Color('#A0D4DC'),
+    ];
     for (let i = 0; i < 20; i++) {
       const angle = (i / 20) * Math.PI * 2;
       const dist = 540 + (i % 3) * 75;
       const rx = 95 + (i % 4) * 32;
       const ry = 55 + (i % 5) * 22;
-      const hill = new THREE.Mesh(
-        new THREE.SphereGeometry(1, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
-        new THREE.MeshStandardMaterial({
-          color: hillColors[i % hillColors.length],
-          roughness: 0.94,
-        })
-      );
-      hill.scale.set(rx, ry, rx * 0.8);
-      hill.position.set(Math.cos(angle) * dist, -12, Math.sin(angle) * dist);
-      this.root.add(hill);
+      this.tmpDummy.position.set(Math.cos(angle) * dist, -12, Math.sin(angle) * dist);
+      this.tmpDummy.rotation.set(0, 0, 0);
+      this.tmpDummy.scale.set(rx, ry, rx * 0.8);
+      this.tmpDummy.updateMatrix();
+      hillInst.setMatrixAt(i, this.tmpDummy.matrix);
+      hillInst.setColorAt(i, hillColors[i % hillColors.length]);
     }
+    this.root.add(hillInst);
 
-    // Soft translucent pastel watercolor rainbow arch in far background
+    // Soft translucent pastel rainbow arch in far background
     const rainbowColors = ['#F29AB8', '#F5BE8E', '#F5DF8A', '#9EDB94', '#8AD2F0', '#BEA4EB'];
     const archGroup = new THREE.Group();
     rainbowColors.forEach((col, idx) => {
       const r = 270 - idx * 5.8;
-      const torusGeo = new THREE.TorusGeometry(r, 2.8, 10, 56, Math.PI);
+      const torusGeo = new THREE.TorusGeometry(r, 2.8, 8, 40, Math.PI);
       const torusMat = new THREE.MeshBasicMaterial({
         color: col,
         transparent: true,
@@ -176,9 +193,8 @@ export class TrackSceneBuilder {
   }
 
   private buildNightBackdrop(): void {
-    // Calm warm cream moon (no blinding glare)
     const moon = new THREE.Mesh(
-      new THREE.SphereGeometry(36, 26, 26),
+      new THREE.SphereGeometry(36, 20, 18),
       new THREE.MeshStandardMaterial({
         color: '#FAF0C5',
         emissive: '#E5D38A',
@@ -189,10 +205,9 @@ export class TrackSceneBuilder {
     moon.position.set(-280, 210, -440);
     this.root.add(moon);
 
-    // Soft pastel ringed planet
     const planetGroup = new THREE.Group();
     const planet = new THREE.Mesh(
-      new THREE.SphereGeometry(32, 24, 24),
+      new THREE.SphereGeometry(32, 18, 16),
       new THREE.MeshStandardMaterial({
         color: '#DF9FD4',
         emissive: '#7E54A8',
@@ -202,7 +217,7 @@ export class TrackSceneBuilder {
     );
     planetGroup.add(planet);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(54, 3.6, 12, 48),
+      new THREE.TorusGeometry(54, 3.6, 8, 36),
       new THREE.MeshStandardMaterial({
         color: '#93D4ED',
         emissive: '#5EA8CF',
@@ -218,7 +233,7 @@ export class TrackSceneBuilder {
     this.starRings.push(planetGroup);
 
     const nebulaFloor = new THREE.Mesh(
-      new THREE.CircleGeometry(760, 48),
+      new THREE.CircleGeometry(760, 32),
       new THREE.MeshBasicMaterial({
         color: '#171C47',
         transparent: true,
@@ -244,11 +259,11 @@ export class TrackSceneBuilder {
       isNight
         ? new THREE.MeshStandardMaterial({
             map: tex.rainbowRoad,
-            bumpMap: tex.rainbowRoadBump,
+            bumpMap: this.lowPower ? null : tex.rainbowRoadBump,
             bumpScale: 0.05,
             emissiveMap: tex.rainbowRoad,
             emissive: new THREE.Color('#E8ECFF'),
-            emissiveIntensity: 0.16, // Gentle frosted glow — ZERO light pollution!
+            emissiveIntensity: 0.16,
             roughness: 0.38,
             metalness: 0.08,
             transparent: true,
@@ -256,7 +271,7 @@ export class TrackSceneBuilder {
           })
         : new THREE.MeshStandardMaterial({
             map: tex.meadowRoad,
-            bumpMap: tex.meadowRoadBump,
+            bumpMap: this.lowPower ? null : tex.meadowRoadBump,
             bumpScale: 0.08,
             roughness: 0.8,
             metalness: 0.03,
@@ -265,7 +280,6 @@ export class TrackSceneBuilder {
     roadMeshMain.receiveShadow = true;
     this.root.add(roadMeshMain);
 
-    // Detailed honey-oak wooden bridge overlay on bridge segments
     if (!isNight) {
       const bridgeIndices: number[] = [];
       for (let i = 0; i < N; i++) {
@@ -283,7 +297,7 @@ export class TrackSceneBuilder {
           1.0 / 10.5,
           new THREE.MeshStandardMaterial({
             map: tex.bridgeRoad,
-            bumpMap: tex.bridgeRoadBump,
+            bumpMap: this.lowPower ? null : tex.bridgeRoadBump,
             bumpScale: 0.12,
             roughness: 0.82,
             metalness: 0.02,
@@ -292,28 +306,36 @@ export class TrackSceneBuilder {
         bridgeMesh.receiveShadow = true;
         this.root.add(bridgeMesh);
 
-        // Bridge support timber piers reaching cleanly into the river below
-        const pillarMat = new THREE.MeshStandardMaterial({ color: '#946239', roughness: 0.88 });
+        // Batched bridge piers (1 DrawCall!)
+        const pierMats: THREE.Matrix4[] = [];
         for (let i = startIdx + 4; i < endIdx - 2; i += 18) {
           const s = samples[i];
           if (s.position.y > 2.5) {
             const h = s.position.y + 4;
             for (const side of [-1, 1]) {
-              const p = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.92, h, 10), pillarMat);
               const worldP = s.position
                 .clone()
                 .addScaledVector(s.right, side * (s.halfWidth - 0.5));
-              p.position.set(worldP.x, worldP.y - h * 0.5 - 0.6, worldP.z);
-              p.castShadow = true;
-              p.receiveShadow = true;
-              this.root.add(p);
+              this.tmpDummy.position.set(worldP.x, worldP.y - h * 0.5 - 0.6, worldP.z);
+              this.tmpDummy.rotation.set(0, 0, 0);
+              this.tmpDummy.scale.set(1, h, 1);
+              this.tmpDummy.updateMatrix();
+              pierMats.push(this.tmpDummy.matrix.clone());
             }
           }
+        }
+        if (pierMats.length > 0) {
+          const pierInst = new THREE.InstancedMesh(
+            new THREE.CylinderGeometry(0.7, 0.92, 1, 8),
+            new THREE.MeshStandardMaterial({ color: '#946239', roughness: 0.88 }),
+            pierMats.length
+          );
+          pierMats.forEach((m, idx) => pierInst.setMatrixAt(idx, m));
+          this.root.add(pierInst);
         }
       }
     }
 
-    // Thick roadbed underside soffit for clean solid bridges & overpasses
     const underThickness = isNight ? 1.15 : 1.45;
     const underMat = isNight
       ? new THREE.MeshStandardMaterial({
@@ -330,16 +352,12 @@ export class TrackSceneBuilder {
         });
 
     const underMesh = this.buildUnderDeckMesh(samples, underThickness, underMat);
-    underMesh.castShadow = !isNight;
-    underMesh.receiveShadow = true;
+    underMesh.receiveShadow = !this.lowPower;
     this.root.add(underMesh);
 
-    // Smooth grass apron shoulders flanking the meadow road
     if (!isNight && this.spline.config.grassBufferWidth > 0) {
       const grassMat = new THREE.MeshStandardMaterial({
         map: tex.meadowGrass,
-        bumpMap: tex.meadowGrassBump,
-        bumpScale: 0.1,
         roughness: 0.94,
       });
       const leftGrass = this.buildRibbonMesh(
@@ -370,7 +388,6 @@ export class TrackSceneBuilder {
     const tex = getProceduralTextures();
     const samples = this.spline.samples;
 
-    // Gentle non-glaring curbs
     const curbMat = isNight
       ? new THREE.MeshStandardMaterial({
           map: tex.curbPastelStar,
@@ -406,7 +423,6 @@ export class TrackSceneBuilder {
     rightCurb.receiveShadow = true;
     this.root.add(leftCurb, rightCurb);
 
-    // Clean, soft guardrails (NO blinding neon glow!)
     const railOffset = isNight ? 1.4 : 5.8;
     const railMat = isNight
       ? new THREE.MeshStandardMaterial({
@@ -435,18 +451,20 @@ export class TrackSceneBuilder {
           roughness: 0.58,
         });
 
+    const allPostMats: THREE.Matrix4[] = [];
+    const upVec = new THREE.Vector3(0, 1, 0);
+
     for (const side of [-1, 1]) {
       const railPoints: THREE.Vector3[] = [];
-      for (let i = 0; i < samples.length; i += 2) {
+      const stride = this.lowPower ? 4 : 2;
+      for (let i = 0; i < samples.length; i += stride) {
         const s = samples[i];
         const useBridgeTight = !isNight && s.style === 'bridge';
         const dist = s.halfWidth + (useBridgeTight ? 1.38 : railOffset);
         if (s.hasRail) {
-          const pt = s.position
-            .clone()
-            .addScaledVector(s.right, side * dist)
-            .addScaledVector(s.up, 0.92);
-          railPoints.push(pt);
+          railPoints.push(
+            s.position.clone().addScaledVector(s.right, side * dist).addScaledVector(s.up, 0.92)
+          );
         } else if (railPoints.length > 3) {
           this.addRailTube(railPoints, railMat, isNight ? 0.15 : 0.19);
           railPoints.length = 0;
@@ -458,54 +476,55 @@ export class TrackSceneBuilder {
         this.addRailTube(railPoints, railMat, isNight ? 0.15 : 0.19);
       }
 
-      const postPositions: THREE.Matrix4[] = [];
-      const dummy = new THREE.Object3D();
-      for (let i = 0; i < samples.length; i += 10) {
+      const postStride = this.lowPower ? 14 : 10;
+      for (let i = 0; i < samples.length; i += postStride) {
         const s = samples[i];
         if (!s.hasRail) continue;
         const useBridgeTight = !isNight && s.style === 'bridge';
         const dist = s.halfWidth + (useBridgeTight ? 1.38 : railOffset);
         const base = s.position.clone().addScaledVector(s.right, side * dist);
-        dummy.position.copy(base).addScaledVector(s.up, 0.52);
-        dummy.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), s.up);
-        dummy.updateMatrix();
-        postPositions.push(dummy.matrix.clone());
+        this.tmpDummy.position.copy(base).addScaledVector(s.up, 0.52);
+        this.tmpDummy.quaternion.setFromUnitVectors(upVec, s.up);
+        this.tmpDummy.scale.set(1, 1, 1);
+        this.tmpDummy.updateMatrix();
+        allPostMats.push(this.tmpDummy.matrix.clone());
       }
+    }
 
-      if (postPositions.length > 0) {
-        const postGeo = new THREE.CylinderGeometry(0.17, 0.21, 1.15, 8);
-        const postInst = new THREE.InstancedMesh(postGeo, postMat, postPositions.length);
-        postPositions.forEach((m, idx) => postInst.setMatrixAt(idx, m));
-        postInst.castShadow = !isNight;
-        this.root.add(postInst);
-
-        const bulbGeo = new THREE.SphereGeometry(0.23, 8, 8);
-        const bulbMat = isNight
+    if (allPostMats.length > 0) {
+      const postInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.17, 0.21, 1.15, 6),
+        postMat,
+        allPostMats.length
+      );
+      const bulbInst = new THREE.InstancedMesh(
+        new THREE.SphereGeometry(0.23, 6, 6),
+        isNight
           ? new THREE.MeshStandardMaterial({
               color: '#F7E28B',
               emissive: '#D6B84D',
               emissiveIntensity: 0.34,
               roughness: 0.35,
             })
-          : new THREE.MeshStandardMaterial({
-              color: '#F5D872',
-              roughness: 0.45,
-            });
-        const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, postPositions.length);
-        const upShift = new THREE.Matrix4().makeTranslation(0, 0.65, 0);
-        postPositions.forEach((m, idx) => bulbInst.setMatrixAt(idx, m.clone().multiply(upShift)));
-        this.root.add(bulbInst);
-      }
+          : new THREE.MeshStandardMaterial({ color: '#F5D872', roughness: 0.45 }),
+        allPostMats.length
+      );
+      const upShift = new THREE.Matrix4().makeTranslation(0, 0.65, 0);
+      allPostMats.forEach((m, idx) => {
+        postInst.setMatrixAt(idx, m);
+        bulbInst.setMatrixAt(idx, m.clone().multiply(upShift));
+      });
+      this.root.add(postInst, bulbInst);
     }
   }
 
   private addRailTube(points: THREE.Vector3[], mat: THREE.Material, radius: number): void {
     const curve = new THREE.CatmullRomCurve3(points, false);
+    const segs = Math.max(14, Math.floor(points.length * (this.lowPower ? 0.55 : 0.7)));
     const tube = new THREE.Mesh(
-      new THREE.TubeGeometry(curve, Math.max(16, Math.floor(points.length * 0.7)), radius, 7, false),
+      new THREE.TubeGeometry(curve, segs, radius, 6, false),
       mat
     );
-    tube.castShadow = true;
     this.root.add(tube);
   }
 
@@ -545,13 +564,12 @@ export class TrackSceneBuilder {
     const goldMat = new THREE.MeshStandardMaterial({ color: '#F2CA55', roughness: 0.36, metalness: 0.22 });
 
     for (const side of [-1, 1]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.25, pillarH, 16), pillarMat);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.25, pillarH, 12), pillarMat);
       col.position.set(side * pillarOffset, pillarH * 0.5, 0);
-      col.castShadow = true;
       gateGroup.add(col);
 
       for (const ry of [2.5, 6.2, 9.8]) {
-        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.22, 10, 18), whiteMat);
+        const ring = new THREE.Mesh(new THREE.TorusGeometry(1.12, 0.22, 8, 14), whiteMat);
         ring.rotation.x = Math.PI / 2;
         ring.position.set(side * pillarOffset, ry, 0);
         gateGroup.add(ring);
@@ -565,31 +583,24 @@ export class TrackSceneBuilder {
     const span = pillarOffset * 2;
     const beam = new THREE.Mesh(
       new THREE.BoxGeometry(span + 1.2, 2.6, 1.5),
-      new THREE.MeshStandardMaterial({
-        map: tex.bannerStripe,
-        roughness: 0.48,
-      })
+      new THREE.MeshStandardMaterial({ map: tex.bannerStripe, roughness: 0.48 })
     );
     beam.position.set(0, pillarH - 0.6, 0);
-    beam.castShadow = true;
     gateGroup.add(beam);
 
-    // Cute Chiikawa-eared center medallion emblem
     const emblem = new THREE.Group();
     emblem.position.set(0, pillarH + 1.5, 0);
-    const faceDisc = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 0.7, 24), whiteMat);
+    const faceDisc = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.3, 0.7, 20), whiteMat);
     faceDisc.rotation.x = Math.PI / 2;
     emblem.add(faceDisc);
-    const rimRing = new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.28, 10, 28), goldMat);
-    emblem.add(rimRing);
+    emblem.add(new THREE.Mesh(new THREE.TorusGeometry(2.35, 0.28, 8, 22), goldMat));
     for (const sx of [-1.45, 1.45]) {
-      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.85, 14, 12), whiteMat);
+      const ear = new THREE.Mesh(new THREE.SphereGeometry(0.85, 10, 10), whiteMat);
       ear.position.set(sx, 2.0, 0);
       emblem.add(ear);
     }
     gateGroup.add(emblem);
 
-    // Labor Armor-san (労働の鎧さん) standing proudly beside start gate as race marshals!
     const marshalLeft = this.createArmorSan('#9EA6B3');
     marshalLeft.position.set(-pillarOffset - 2.3, 0, 1.4);
     marshalLeft.rotation.y = 0.55;
@@ -600,7 +611,6 @@ export class TrackSceneBuilder {
     marshalRight.rotation.y = -0.55;
     gateGroup.add(marshalRight);
 
-    // Hanging 3-light race countdown traffic light pod (soft clean emissive)
     const pod = new THREE.Mesh(
       new THREE.BoxGeometry(4.8, 1.55, 1.1),
       new THREE.MeshStandardMaterial({ color: '#2F364F', roughness: 0.48 })
@@ -611,7 +621,7 @@ export class TrackSceneBuilder {
     this.startLightMeshes = [];
     for (let i = 0; i < 3; i++) {
       const lamp = new THREE.Mesh(
-        new THREE.SphereGeometry(0.46, 14, 14),
+        new THREE.SphereGeometry(0.46, 10, 10),
         new THREE.MeshStandardMaterial({
           color: '#3D445C',
           emissive: '#000000',
@@ -648,24 +658,21 @@ export class TrackSceneBuilder {
 
   private buildBoostPads(): void {
     const tex = getProceduralTextures();
+    // Share ONE animated material across all boost pads (1 texture scroll update, optimal batching!)
+    const sharedMat = new THREE.MeshStandardMaterial({
+      map: tex.boostPad,
+      emissiveMap: tex.boostPad,
+      emissive: new THREE.Color('#E8F8FF'),
+      emissiveIntensity: 0.36,
+      roughness: 0.32,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    });
+    this.boostMaterials.push(sharedMat);
+
     for (const pad of this.spline.config.boostPads) {
       const frame = this.spline.getInterpolatedFrame(pad.t);
-      const padTex = tex.boostPad.clone();
-      padTex.needsUpdate = true;
-
-      // Crisp animated arrows with restrained glow — ZERO eye fatigue!
-      const mat = new THREE.MeshStandardMaterial({
-        map: padTex,
-        emissiveMap: padTex,
-        emissive: new THREE.Color('#E8F8FF'),
-        emissiveIntensity: 0.36,
-        roughness: 0.32,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-      });
-      this.boostMaterials.push(mat);
-
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(pad.width, pad.length), mat);
+      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(pad.width, pad.length), sharedMat);
       const group = new THREE.Group();
       group.position
         .copy(frame.position)
@@ -674,7 +681,6 @@ export class TrackSceneBuilder {
 
       const rotMat = new THREE.Matrix4().makeBasis(frame.right, frame.up, frame.tangent.clone().negate());
       group.quaternion.setFromRotationMatrix(rotMat);
-
       mesh.rotation.x = -Math.PI / 2;
       group.add(mesh);
       this.root.add(group);
@@ -689,10 +695,7 @@ export class TrackSceneBuilder {
       emissiveIntensity: 0.16,
       roughness: 0.42,
     });
-    const sideMat = new THREE.MeshStandardMaterial({
-      color: '#EE86AA',
-      roughness: 0.48,
-    });
+    const sideMat = new THREE.MeshStandardMaterial({ color: '#EE86AA', roughness: 0.48 });
 
     for (const ramp of this.spline.config.jumpRamps) {
       const frame = this.spline.getInterpolatedFrame(ramp.t);
@@ -715,7 +718,6 @@ export class TrackSceneBuilder {
       geo.computeVertexNormals();
 
       const topMesh = new THREE.Mesh(geo, rampMat);
-      topMesh.castShadow = true;
       topMesh.receiveShadow = true;
 
       const wallGeo = new THREE.BufferGeometry();
@@ -743,6 +745,34 @@ export class TrackSceneBuilder {
     const samples = this.spline.samples;
     const poleMat = new THREE.MeshStandardMaterial({ color: '#FAF6EE', roughness: 0.5 });
 
+    // Share only 6 materials (3 phases x left/right) instead of 100+ materials!
+    const leftMats = [0, 1, 2].map((k) => {
+      const m = new THREE.MeshStandardMaterial({
+        map: tex.turnSignLeft,
+        emissiveMap: tex.turnSignLeft,
+        emissive: new THREE.Color('#F5DC84'),
+        emissiveIntensity: 0.35,
+        roughness: 0.45,
+      });
+      this.turnSigns.push({ mat: m, phase: k * 1.4 });
+      return m;
+    });
+    const rightMats = [0, 1, 2].map((k) => {
+      const m = new THREE.MeshStandardMaterial({
+        map: tex.turnSignRight,
+        emissiveMap: tex.turnSignRight,
+        emissive: new THREE.Color('#F5DC84'),
+        emissiveIntensity: 0.35,
+        roughness: 0.45,
+      });
+      this.turnSigns.push({ mat: m, phase: k * 1.4 });
+      return m;
+    });
+
+    const panelGeo = new THREE.BoxGeometry(3.8, 2.3, 0.25);
+    const poleGeo = new THREE.CylinderGeometry(0.14, 0.16, 2.6, 6);
+    const poleMatrices: THREE.Matrix4[] = [];
+
     let cooldown = 0;
     for (let i = 0; i < samples.length; i += 6) {
       if (cooldown > 0) {
@@ -757,61 +787,77 @@ export class TrackSceneBuilder {
         for (let k = 0; k < 3; k++) {
           const idx = (i + k * 9) % samples.length;
           const sk = samples[idx];
-          const signMat = new THREE.MeshStandardMaterial({
-            map: isRightTurn ? tex.turnSignRight : tex.turnSignLeft,
-            emissiveMap: isRightTurn ? tex.turnSignRight : tex.turnSignLeft,
-            emissive: new THREE.Color('#F5DC84'),
-            emissiveIntensity: 0.35, // Soft pulsing readability, zero harsh flash!
-            roughness: 0.45,
-          });
-          this.turnSigns.push({ mat: signMat, phase: k * 1.4 });
-
-          const board = new THREE.Group();
-          const panel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 2.3, 0.25), signMat);
-          panel.position.y = 2.6;
-          panel.castShadow = true;
-          board.add(panel);
-
-          for (const px of [-1.15, 1.15]) {
-            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 2.6, 8), poleMat);
-            leg.position.set(px, 1.3, 0);
-            board.add(leg);
-          }
-
           const dist = sk.halfWidth + 2.5;
-          board.position.copy(sk.position).addScaledVector(sk.right, outerSide * dist);
+          const basePos = sk.position.clone().addScaledVector(sk.right, outerSide * dist);
           const faceTarget = sk.position
             .clone()
             .addScaledVector(sk.tangent, -26)
             .addScaledVector(sk.up, 2.4);
+
+          const board = new THREE.Mesh(panelGeo, isRightTurn ? rightMats[k] : leftMats[k]);
+          board.position.copy(basePos).add(new THREE.Vector3(0, 2.6, 0));
           board.lookAt(faceTarget);
           this.root.add(board);
+
+          // Collect poles into single InstancedMesh
+          this.tmpDummy.position.copy(basePos).add(new THREE.Vector3(0, 1.3, 0));
+          this.tmpDummy.rotation.set(0, 0, 0);
+          this.tmpDummy.scale.set(1, 1, 1);
+          this.tmpDummy.updateMatrix();
+          poleMatrices.push(this.tmpDummy.matrix.clone());
         }
-        cooldown = 12;
+        cooldown = 14;
       }
+    }
+
+    if (poleMatrices.length > 0) {
+      const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, poleMatrices.length);
+      poleMatrices.forEach((m, i) => poleInst.setMatrixAt(i, m));
+      this.root.add(poleInst);
     }
   }
 
   private buildMeadowDecorations(): void {
-    // 1. Fluffy storybook clouds drifting gently
+    // 1. ALL fluffy drifting clouds batched into ONE InstancedMesh (1 DrawCall instead of 120!)
     const cloudMat = new THREE.MeshStandardMaterial({ color: '#FAF8F4', roughness: 0.92 });
-    for (let i = 0; i < 24; i++) {
-      const cGroup = new THREE.Group();
-      const puffs = 4 + (i % 3);
+    const cloudCount = this.lowPower ? 16 : 24;
+    this.cloudPuffs = [];
+    for (let i = 0; i < cloudCount; i++) {
+      const angle = (i / cloudCount) * Math.PI * 2;
+      const dist = 120 + (i % 4) * 115;
+      const cx = Math.cos(angle) * dist;
+      const cy = 66 + (i % 5) * 16;
+      const cz = Math.sin(angle) * dist;
+      const speed = 1.1 + (i % 3) * 0.55;
+      const puffs = 4;
       for (let p = 0; p < puffs; p++) {
         const r = 7 + ((i + p) % 4) * 3.8;
-        const sphere = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 12), cloudMat);
-        sphere.position.set((p - puffs * 0.5) * 8.5, Math.sin(p * 1.7) * 2.4, (p % 2 - 0.5) * 4.5);
-        sphere.scale.set(1.22, 0.7, 0.95);
-        cGroup.add(sphere);
+        this.cloudPuffs.push({
+          index: this.cloudPuffs.length,
+          baseX: cx + (p - 1.5) * 8.5,
+          baseY: cy + Math.sin(p * 1.7) * 2.4,
+          baseZ: cz + (p % 2 - 0.5) * 4.5,
+          sx: r * 1.22,
+          sy: r * 0.7,
+          sz: r * 0.95,
+          speed,
+          phase: i * 0.9,
+        });
       }
-      const angle = (i / 24) * Math.PI * 2;
-      const dist = 120 + (i % 4) * 115;
-      const baseY = 66 + (i % 5) * 16;
-      cGroup.position.set(Math.cos(angle) * dist, baseY, Math.sin(angle) * dist);
-      this.root.add(cGroup);
-      this.clouds.push({ mesh: cGroup, speed: 1.1 + (i % 3) * 0.55, baseY, phase: i * 0.9 });
     }
+    this.cloudInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(1, 10, 8),
+      cloudMat,
+      this.cloudPuffs.length
+    );
+    this.cloudPuffs.forEach((cp) => {
+      this.tmpDummy.position.set(cp.baseX, cp.baseY, cp.baseZ);
+      this.tmpDummy.rotation.set(0, 0, 0);
+      this.tmpDummy.scale.set(cp.sx, cp.sy, cp.sz);
+      this.tmpDummy.updateMatrix();
+      this.cloudInst!.setMatrixAt(cp.index, this.tmpDummy.matrix);
+    });
+    this.root.add(this.cloudInst);
 
     // 2. Pastel hot-air balloons
     const balloonColors = [
@@ -850,7 +896,7 @@ export class TrackSceneBuilder {
       this.root.add(wm);
     }
 
-    // 5. Two Chiikawa "Rou" Ramen Shops with Ramen Armor-san!
+    // 5. Two Chiikawa "Rou" Ramen Shops & Two "Mucha-uma Coffee" Stalls
     const ramen1 = this.createRamenShop();
     ramen1.position.set(112, 2.5, 250);
     ramen1.rotation.y = -0.35;
@@ -861,7 +907,6 @@ export class TrackSceneBuilder {
     ramen2.rotation.y = 1.25;
     this.root.add(ramen2);
 
-    // 6. Two "Mucha-uma Coffee" Stalls (むちゃうま珈琲) from the official chart!
     const cafe1 = this.createCoffeeStall();
     cafe1.position.set(225, 11.0, -215);
     cafe1.rotation.y = -0.8;
@@ -872,21 +917,31 @@ export class TrackSceneBuilder {
     cafe2.rotation.y = 0.7;
     this.root.add(cafe2);
 
-    // 7. Start Grandstands filled with cheering Pajama Parties (パジャマパーティーズ)!
-    const standLeft = this.createGrandstand(-1, false);
-    standLeft.position.set(-24, -0.4, -10);
-    standLeft.rotation.y = Math.PI / 2;
-    this.root.add(standLeft);
+    // 6. Start Grandstands + Batched Pajama Parties Cheering Spectators!
+    this.buildGrandstandsWithBatchedFans(false);
 
-    const standRight = this.createGrandstand(1, false);
-    standRight.position.set(24, -0.4, -10);
-    standRight.rotation.y = -Math.PI / 2;
-    this.root.add(standRight);
+    // 7. ALL 185 Sakura & Pine Trees batched into JUST 3 InstancedMeshes (3 DrawCalls total instead of ~1000!!)
+    this.buildBatchedMeadowTrees();
 
-    // 8. Lush Sakura & Pine trees safely lining the entire 2050m track!
-    const sakuraPalette = ['#F7BCD2', '#F9CEDE', '#F2A8C4'];
-    const pinePalette = ['#56B86E', '#48A661', '#6EC47A'];
-    const trunkMat = new THREE.MeshStandardMaterial({ color: '#946A4A', roughness: 0.92 });
+    // 8. ALL Roadside Wildflower Bushes batched into JUST 2 InstancedMeshes (2 DrawCalls instead of 720!!)
+    this.buildBatchedRoadsideBushes();
+  }
+
+  private buildBatchedMeadowTrees(): void {
+    const trunkMats: THREE.Matrix4[] = [];
+    const sakuraCanopies: Array<{ matrix: THREE.Matrix4; color: THREE.Color }> = [];
+    const pineCanopies: Array<{ matrix: THREE.Matrix4; color: THREE.Color }> = [];
+
+    const sakuraColors = [
+      new THREE.Color('#F7BCD2'),
+      new THREE.Color('#F9CEDE'),
+      new THREE.Color('#F2A8C4'),
+    ];
+    const pineColors = [
+      new THREE.Color('#56B86E'),
+      new THREE.Color('#48A661'),
+      new THREE.Color('#6EC47A'),
+    ];
 
     let seed = 2026;
     const rand = () => {
@@ -894,7 +949,16 @@ export class TrackSceneBuilder {
       return (seed - 1) / 2147483646;
     };
 
-    for (let i = 0; i < 185; i++) {
+    const treeCount = this.lowPower ? 140 : 185;
+    const sakuraOffsets = [
+      [0, 5.4, 0, 2.55],
+      [-1.5, 4.7, 0.85, 1.85],
+      [1.5, 4.8, 0.7, 1.85],
+      [0.1, 4.6, -1.45, 1.8],
+      [0.35, 6.35, 0.2, 1.65],
+    ];
+
+    for (let i = 0; i < treeCount; i++) {
       const s = this.spline.samples[Math.floor(rand() * this.spline.sampleCount)];
       if (s.style === 'bridge') continue;
       const side = rand() > 0.5 ? 1 : -1;
@@ -905,47 +969,246 @@ export class TrackSceneBuilder {
       if (Math.abs(pos.x) < 36 && pos.z > -46 && pos.z < 30) continue;
 
       const isSakura = rand() > 0.35;
-      const scale = 0.88 + rand() * 0.75;
-      const tree = isSakura
-        ? this.createSakuraTree(sakuraPalette[i % sakuraPalette.length], trunkMat)
-        : this.createPineTree(pinePalette[i % pinePalette.length], trunkMat);
-      tree.position.set(pos.x, Math.max(-0.5, s.position.y - 0.5), pos.z);
-      tree.scale.setScalar(scale);
-      tree.rotation.y = rand() * Math.PI * 2;
-      this.root.add(tree);
+      const scale = 0.88 + rand() * 0.72;
+      const baseY = Math.max(-0.5, s.position.y - 0.5);
+      const rotY = rand() * Math.PI * 2;
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+
+      // Trunk instance
+      const trunkH = isSakura ? 4.4 : 3.2;
+      this.tmpDummy.position.set(pos.x, baseY + trunkH * 0.5 * scale, pos.z);
+      this.tmpDummy.rotation.set(0, rotY, 0);
+      this.tmpDummy.scale.set(scale, scale * (trunkH / 4.0), scale);
+      this.tmpDummy.updateMatrix();
+      trunkMats.push(this.tmpDummy.matrix.clone());
+
+      if (isSakura) {
+        const col = sakuraColors[i % sakuraColors.length];
+        for (const [ox, oy, oz, r] of sakuraOffsets) {
+          const wx = pos.x + (ox * cosR - oz * sinR) * scale;
+          const wz = pos.z + (ox * sinR + oz * cosR) * scale;
+          this.tmpDummy.position.set(wx, baseY + oy * scale, wz);
+          this.tmpDummy.rotation.set(0, 0, 0);
+          this.tmpDummy.scale.setScalar(r * scale);
+          this.tmpDummy.updateMatrix();
+          sakuraCanopies.push({ matrix: this.tmpDummy.matrix.clone(), color: col });
+        }
+      } else {
+        const col = pineColors[i % pineColors.length];
+        for (let tier = 0; tier < 3; tier++) {
+          const r = (2.65 - tier * 0.55) * scale;
+          this.tmpDummy.position.set(pos.x, baseY + (3.4 + tier * 1.9) * scale, pos.z);
+          this.tmpDummy.rotation.set(0, rotY + tier * 0.4, 0);
+          this.tmpDummy.scale.set(r, 3.3 * scale, r);
+          this.tmpDummy.updateMatrix();
+          pineCanopies.push({ matrix: this.tmpDummy.matrix.clone(), color: col });
+        }
+      }
     }
 
-    // Lush roadside wildflower bushes
-    const bushMat = new THREE.MeshStandardMaterial({ color: '#69C26D', roughness: 0.88 });
-    const bloomColors = ['#F498BC', '#F5DF78', '#FAF8F4', '#98DAF2'];
-    for (let i = 0; i < this.spline.sampleCount; i += 12) {
-      const s = this.spline.samples[i];
-      if (s.style === 'bridge') continue;
-      for (const side of [-1, 1]) {
-        const bush = new THREE.Group();
-        const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.95, 1), bushMat);
-        leaf.scale.set(1.3, 0.72, 1.1);
-        bush.add(leaf);
+    if (trunkMats.length > 0) {
+      const trunkInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(0.42, 0.72, 4.0, 7),
+        new THREE.MeshStandardMaterial({ color: '#946A4A', roughness: 0.92 }),
+        trunkMats.length
+      );
+      trunkMats.forEach((m, idx) => trunkInst.setMatrixAt(idx, m));
+      trunkInst.castShadow = !this.lowPower;
+      this.root.add(trunkInst);
+    }
 
-        const flMat = new THREE.MeshStandardMaterial({
-          color: bloomColors[(i + (side > 0 ? 1 : 0)) % bloomColors.length],
-          roughness: 0.65,
-        });
-        for (let f = 0; f < 3; f++) {
-          const fl = new THREE.Mesh(new THREE.SphereGeometry(0.24, 6, 6), flMat);
-          fl.position.set((f - 1) * 0.55, 0.55 + (f % 2) * 0.16, (f - 1) * 0.2);
-          bush.add(fl);
-        }
+    if (sakuraCanopies.length > 0) {
+      const sakInst = new THREE.InstancedMesh(
+        new THREE.SphereGeometry(1, 9, 7),
+        new THREE.MeshStandardMaterial({ roughness: 0.82 }),
+        sakuraCanopies.length
+      );
+      sakuraCanopies.forEach((entry, idx) => {
+        sakInst.setMatrixAt(idx, entry.matrix);
+        sakInst.setColorAt(idx, entry.color);
+      });
+      sakInst.castShadow = !this.lowPower;
+      this.root.add(sakInst);
+    }
 
-        const p = s.position.clone().addScaledVector(s.right, side * (s.halfWidth + 7.5));
-        bush.position.set(p.x, p.y + 0.12, p.z);
-        this.root.add(bush);
-      }
+    if (pineCanopies.length > 0) {
+      const pineInst = new THREE.InstancedMesh(
+        new THREE.ConeGeometry(1, 1, 7),
+        new THREE.MeshStandardMaterial({ roughness: 0.84 }),
+        pineCanopies.length
+      );
+      pineCanopies.forEach((entry, idx) => {
+        pineInst.setMatrixAt(idx, entry.matrix);
+        pineInst.setColorAt(idx, entry.color);
+      });
+      pineInst.castShadow = !this.lowPower;
+      this.root.add(pineInst);
     }
   }
 
+  private buildBatchedRoadsideBushes(): void {
+    const leafMats: THREE.Matrix4[] = [];
+    const flowerEntries: Array<{ matrix: THREE.Matrix4; color: THREE.Color }> = [];
+    const bloomColors = [
+      new THREE.Color('#F498BC'),
+      new THREE.Color('#F5DF78'),
+      new THREE.Color('#FAF8F4'),
+      new THREE.Color('#98DAF2'),
+    ];
+
+    const step = this.lowPower ? 18 : 12;
+    for (let i = 0; i < this.spline.sampleCount; i += step) {
+      const s = this.spline.samples[i];
+      if (s.style === 'bridge') continue;
+      for (const side of [-1, 1]) {
+        const p = s.position.clone().addScaledVector(s.right, side * (s.halfWidth + 7.5));
+        this.tmpDummy.position.set(p.x, p.y + 0.12, p.z);
+        this.tmpDummy.rotation.set(0, i * 0.5, 0);
+        this.tmpDummy.scale.set(1.25, 0.7, 1.05);
+        this.tmpDummy.updateMatrix();
+        leafMats.push(this.tmpDummy.matrix.clone());
+
+        const col = bloomColors[(i + (side > 0 ? 1 : 0)) % bloomColors.length];
+        for (let f = -1; f <= 1; f++) {
+          this.tmpDummy.position.set(p.x + f * 0.52, p.y + 0.65 + (f === 0 ? 0.15 : 0), p.z + f * 0.2);
+          this.tmpDummy.rotation.set(0, 0, 0);
+          this.tmpDummy.scale.setScalar(0.24);
+          this.tmpDummy.updateMatrix();
+          flowerEntries.push({ matrix: this.tmpDummy.matrix.clone(), color: col });
+        }
+      }
+    }
+
+    if (leafMats.length > 0) {
+      const bushInst = new THREE.InstancedMesh(
+        new THREE.DodecahedronGeometry(0.95, 0),
+        new THREE.MeshStandardMaterial({ color: '#69C26D', roughness: 0.88 }),
+        leafMats.length
+      );
+      leafMats.forEach((m, idx) => bushInst.setMatrixAt(idx, m));
+      this.root.add(bushInst);
+    }
+
+    if (flowerEntries.length > 0) {
+      const flInst = new THREE.InstancedMesh(
+        new THREE.SphereGeometry(1, 6, 5),
+        new THREE.MeshStandardMaterial({ roughness: 0.65 }),
+        flowerEntries.length
+      );
+      flowerEntries.forEach((e, idx) => {
+        flInst.setMatrixAt(idx, e.matrix);
+        flInst.setColorAt(idx, e.color);
+      });
+      this.root.add(flInst);
+    }
+  }
+
+  private buildGrandstandsWithBatchedFans(neon: boolean): void {
+    const pajamaCols = [
+      new THREE.Color('#B898E8'),
+      new THREE.Color('#7EC2EE'),
+      new THREE.Color('#F49BB8'),
+      new THREE.Color('#F6DF78'),
+    ];
+    this.spectatorEntries = [];
+    const hoodColors: THREE.Color[] = [];
+
+    for (const side of [-1, 1]) {
+      const stand = new THREE.Group();
+      const baseMat = new THREE.MeshStandardMaterial({
+        color: neon ? '#3D3B78' : '#FAF4EA',
+        roughness: 0.65,
+      });
+      const canopyMat = new THREE.MeshStandardMaterial({
+        color: neon ? '#C984C6' : side > 0 ? '#F090B4' : '#7BC4EE',
+        roughness: 0.55,
+      });
+
+      for (let row = 0; row < 3; row++) {
+        const step = new THREE.Mesh(new THREE.BoxGeometry(30, 1.4, 2.8), baseMat);
+        step.position.set(0, 0.7 + row * 1.4, -row * 2.5);
+        stand.add(step);
+      }
+
+      const awning = new THREE.Mesh(new THREE.BoxGeometry(31.5, 0.5, 9.2), canopyMat);
+      awning.position.set(0, 8.6, -2.5);
+      awning.rotation.x = 0.14;
+      stand.add(awning);
+
+      const sx = side * 24;
+      const sy = neon ? 0.5 : -0.4;
+      const sz = neon ? -14 : -10;
+      const rotY = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+      stand.position.set(sx, sy, sz);
+      stand.rotation.y = rotY;
+      this.root.add(stand);
+
+      // Compute world positions for all batched Pajama Party spectators!
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      for (let row = 0; row < 3; row++) {
+        for (let col = 0; col < 9; col++) {
+          const lx = (col - 4) * 3.1 + (row % 2) * 0.5;
+          const ly = 2.0 + row * 1.4;
+          const lz = -row * 2.5 + 0.2;
+          const wx = sx + lx * cosR + lz * sinR;
+          const wz = sz - lx * sinR + lz * cosR;
+          this.spectatorEntries.push({
+            baseX: wx,
+            baseY: sy + ly,
+            baseZ: wz,
+            rotY,
+            phase: col * 0.7 + row * 1.9,
+            speed: 5.5 + (col % 3) * 1.1,
+          });
+          hoodColors.push(pajamaCols[(row * 3 + col) % pajamaCols.length]);
+        }
+      }
+    }
+
+    const total = this.spectatorEntries.length;
+    this.spectatorHoodInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.72, 10, 8),
+      new THREE.MeshStandardMaterial({ roughness: 0.75 }),
+      total
+    );
+    this.spectatorFaceInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(0.5, 8, 8),
+      new THREE.MeshStandardMaterial({ color: '#FAF8F4', roughness: 0.74 }),
+      total
+    );
+    hoodColors.forEach((c, i) => this.spectatorHoodInst!.setColorAt(i, c));
+    this.updateSpectatorInstances(0);
+    this.root.add(this.spectatorHoodInst, this.spectatorFaceInst);
+  }
+
+  private updateSpectatorInstances(elapsed: number): void {
+    if (!this.spectatorHoodInst || !this.spectatorFaceInst) return;
+    for (let i = 0; i < this.spectatorEntries.length; i++) {
+      const e = this.spectatorEntries[i];
+      const hop = Math.abs(Math.sin(elapsed * e.speed + e.phase)) * 0.46;
+      const y = e.baseY + hop;
+      this.tmpDummy.position.set(e.baseX, y, e.baseZ);
+      this.tmpDummy.rotation.set(0, e.rotY, 0);
+      this.tmpDummy.scale.set(1, 1, 1);
+      this.tmpDummy.updateMatrix();
+      this.spectatorHoodInst.setMatrixAt(i, this.tmpDummy.matrix);
+
+      // Face offset forward along local +Z
+      this.tmpDummy.position.set(
+        e.baseX + Math.sin(e.rotY) * 0.3,
+        y - 0.02,
+        e.baseZ + Math.cos(e.rotY) * 0.3
+      );
+      this.tmpDummy.updateMatrix();
+      this.spectatorFaceInst.setMatrixAt(i, this.tmpDummy.matrix);
+    }
+    this.spectatorHoodInst.instanceMatrix.needsUpdate = true;
+    this.spectatorFaceInst.instanceMatrix.needsUpdate = true;
+  }
+
   private buildRainbowDecorations(): void {
-    // 1. Soft pastel star-rings arching gracefully along the 2180m starry track!
     const ringTs = [0.06, 0.18, 0.34, 0.48, 0.64, 0.79, 0.93];
     const ringColors = ['#E596C6', '#84CEE8', '#F2DB88', '#B89EEB'];
 
@@ -958,80 +1221,91 @@ export class TrackSceneBuilder {
 
       const col = ringColors[idx % ringColors.length];
       const mainRing = new THREE.Mesh(
-        new THREE.TorusGeometry(frame.halfWidth + 5.6, 0.42, 12, 48),
+        new THREE.TorusGeometry(frame.halfWidth + 5.6, 0.42, 8, 34),
         new THREE.MeshStandardMaterial({
           color: col,
           emissive: col,
-          emissiveIntensity: 0.28, // Tasteful gentle glow!
+          emissiveIntensity: 0.28,
           roughness: 0.35,
         })
       );
       ringGroup.add(mainRing);
-
-      const starBeadMat = new THREE.MeshStandardMaterial({
-        color: '#F8E69B',
-        emissive: '#E0C45C',
-        emissiveIntensity: 0.42,
-        roughness: 0.3,
-      });
-      for (let b = 0; b < 8; b++) {
-        const a = (b / 8) * Math.PI * 2;
-        const bead = new THREE.Mesh(new THREE.OctahedronGeometry(0.82, 0), starBeadMat);
-        bead.position.set(Math.cos(a) * (frame.halfWidth + 5.6), Math.sin(a) * (frame.halfWidth + 5.6), 0);
-        ringGroup.add(bead);
-      }
-
       this.root.add(ringGroup);
       this.starRings.push(mainRing);
     });
 
-    // 2. Signature Giant "Mucha-uma Pudding" (むちゃうまプリン) Floating Island landmark!
+    // Giant "Mucha-uma Pudding" Floating Island landmark
     const puddingIsland = this.createGiantPuddingIsland();
     puddingIsland.position.set(220, 26, -125);
     this.root.add(puddingIsland);
     this.floatingCandies.push({ obj: puddingIsland, baseY: 26, phase: 0.4, rotSpeed: 0.14 });
 
-    // 3. Soft floating macarons, star candies, warm paper lanterns & cute Obake (おばけ) ghosts!
-    const candyColors = ['#E896C0', '#84D2ED', '#F2DE8A', '#BBA2EA', '#94DBA8'];
-    for (let i = 0; i < 64; i++) {
-      const s = this.spline.samples[(i * 17) % this.spline.sampleCount];
+    // Batched floating Star Candies & Lanterns (2 DrawCalls instead of 180!)
+    const candyColors = [
+      new THREE.Color('#E896C0'),
+      new THREE.Color('#84D2ED'),
+      new THREE.Color('#F2DE8A'),
+      new THREE.Color('#BBA2EA'),
+      new THREE.Color('#94DBA8'),
+    ];
+    const starCount = this.lowPower ? 28 : 42;
+    const starInst = new THREE.InstancedMesh(
+      new THREE.OctahedronGeometry(3.0, 0),
+      new THREE.MeshStandardMaterial({ roughness: 0.38 }),
+      starCount
+    );
+    const lanternInst = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(2.3, 10, 8),
+      new THREE.MeshStandardMaterial({ roughness: 0.42 }),
+      starCount
+    );
+    for (let i = 0; i < starCount; i++) {
+      const s = this.spline.samples[(i * 25) % this.spline.sampleCount];
       const side = i % 2 === 0 ? 1 : -1;
       const dist = s.halfWidth + 16 + (i % 4) * 10;
       const pos = s.position.clone().addScaledVector(s.right, side * dist);
       pos.y += (i % 5) * 4.5 - 4;
-
       const col = candyColors[i % candyColors.length];
-      const kind = i % 4;
-      const obj =
-        kind === 0
-          ? this.createGiantMacaron(col)
-          : kind === 1
-            ? this.createStarCandy(col)
-            : kind === 2
-              ? this.createFloatingLantern(col)
-              : this.createCuteObake();
 
+      this.tmpDummy.position.copy(pos);
+      this.tmpDummy.rotation.set(i * 0.4, i * 0.7, 0);
+      this.tmpDummy.scale.setScalar(1);
+      this.tmpDummy.updateMatrix();
+      starInst.setMatrixAt(i, this.tmpDummy.matrix);
+      starInst.setColorAt(i, col);
+
+      // Opposite side lantern
+      const pos2 = s.position.clone().addScaledVector(s.right, -side * (dist + 6));
+      pos2.y += ((i + 2) % 5) * 4.0 - 2;
+      this.tmpDummy.position.copy(pos2);
+      this.tmpDummy.rotation.set(0, 0, 0);
+      this.tmpDummy.scale.set(0.88, 1.25, 0.88);
+      this.tmpDummy.updateMatrix();
+      lanternInst.setMatrixAt(i, this.tmpDummy.matrix);
+      lanternInst.setColorAt(i, candyColors[(i + 2) % candyColors.length]);
+    }
+    this.root.add(starInst, lanternInst);
+
+    // A handful of adorable animated floating Obake ghosts & Macarons
+    for (let i = 0; i < (this.lowPower ? 6 : 12); i++) {
+      const s = this.spline.samples[(i * 88) % this.spline.sampleCount];
+      const side = i % 2 === 0 ? 1 : -1;
+      const pos = s.position.clone().addScaledVector(s.right, side * (s.halfWidth + 18));
+      pos.y += 4;
+      const obj =
+        i % 2 === 0
+          ? this.createCuteObake()
+          : this.createGiantMacaron(candyColors[i % candyColors.length].getStyle());
       obj.position.copy(pos);
       this.root.add(obj);
-      this.floatingCandies.push({
-        obj,
-        baseY: pos.y,
-        phase: i * 0.85,
-        rotSpeed: 0.35 + (i % 3) * 0.18,
-      });
+      this.floatingCandies.push({ obj, baseY: pos.y, phase: i * 1.1, rotSpeed: 0.35 });
     }
 
-    // 4. Floating Pajama Parties cheering stands near start line
-    for (const side of [-1, 1]) {
-      const stand = this.createGrandstand(side, true);
-      stand.position.set(side * 24, 0.5, -14);
-      stand.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
-      this.root.add(stand);
-    }
+    this.buildGrandstandsWithBatchedFans(true);
   }
 
   private buildAmbientParticles(isNight: boolean): void {
-    const count = 260;
+    const count = this.lowPower ? 120 : 240;
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
     const palette = isNight
@@ -1070,10 +1344,9 @@ export class TrackSceneBuilder {
     const g = new THREE.Group();
     const mat = new THREE.MeshStandardMaterial({ color: armorColor, roughness: 0.45, metalness: 0.35 });
     const visorMat = new THREE.MeshStandardMaterial({ color: '#3A3A48', roughness: 0.6 });
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.72, 1.8, 12), mat);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.72, 1.8, 10), mat);
     body.position.y = 1.25;
-    body.castShadow = true;
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.62, 14, 12), mat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.62, 10, 10), mat);
     head.position.y = 2.55;
     const visor = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.24, 0.3), visorMat);
     visor.position.set(0, 2.55, 0.52);
@@ -1081,58 +1354,17 @@ export class TrackSceneBuilder {
     return g;
   }
 
-  private createSakuraTree(blossomColor: string, trunkMat: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 4.4, 10), trunkMat);
-    trunk.position.y = 2.2;
-    trunk.castShadow = true;
-    g.add(trunk);
-
-    const canopyMat = new THREE.MeshStandardMaterial({ color: blossomColor, roughness: 0.82 });
-    const clusters = [
-      [0, 5.4, 0, 2.55],
-      [-1.55, 4.7, 0.9, 1.9],
-      [1.55, 4.8, 0.7, 1.9],
-      [0.1, 4.6, -1.5, 1.85],
-      [0.4, 6.4, 0.2, 1.7],
-    ];
-    for (const [cx, cy, cz, r] of clusters) {
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), canopyMat);
-      puff.position.set(cx, cy, cz);
-      puff.castShadow = true;
-      g.add(puff);
-    }
-    return g;
-  }
-
-  private createPineTree(leafColor: string, trunkMat: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.62, 3.2, 10), trunkMat);
-    trunk.position.y = 1.6;
-    trunk.castShadow = true;
-    g.add(trunk);
-
-    const leafMat = new THREE.MeshStandardMaterial({ color: leafColor, roughness: 0.84 });
-    for (let i = 0; i < 3; i++) {
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(2.65 - i * 0.55, 3.3, 10), leafMat);
-      cone.position.y = 3.4 + i * 1.9;
-      cone.castShadow = true;
-      g.add(cone);
-    }
-    return g;
-  }
-
   private createHotAirBalloon(colA: string, colB: string): THREE.Group {
     const g = new THREE.Group();
     const env = new THREE.Mesh(
-      new THREE.SphereGeometry(7.5, 18, 14),
+      new THREE.SphereGeometry(7.5, 12, 10),
       new THREE.MeshStandardMaterial({ color: colA, roughness: 0.58 })
     );
     env.scale.set(1, 1.24, 1);
     g.add(env);
 
     const band = new THREE.Mesh(
-      new THREE.TorusGeometry(7.45, 0.9, 8, 22),
+      new THREE.TorusGeometry(7.45, 0.9, 6, 16),
       new THREE.MeshStandardMaterial({ color: colB, roughness: 0.58 })
     );
     band.rotation.x = Math.PI / 2;
@@ -1150,19 +1382,17 @@ export class TrackSceneBuilder {
   private createWindmill(): THREE.Group {
     const g = new THREE.Group();
     const tower = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.5, 5.4, 17.5, 14),
+      new THREE.CylinderGeometry(3.5, 5.4, 17.5, 10),
       new THREE.MeshStandardMaterial({ color: '#FAF5EB', roughness: 0.74 })
     );
     tower.position.y = 8.75;
-    tower.castShadow = true;
     g.add(tower);
 
     const roof = new THREE.Mesh(
-      new THREE.ConeGeometry(4.6, 5.2, 14),
+      new THREE.ConeGeometry(4.6, 5.2, 10),
       new THREE.MeshStandardMaterial({ color: '#EA7A92', roughness: 0.6 })
     );
     roof.position.y = 19.8;
-    roof.castShadow = true;
     g.add(roof);
 
     const hub = new THREE.Group();
@@ -1180,7 +1410,7 @@ export class TrackSceneBuilder {
       arm.add(sail);
       hub.add(arm);
     }
-    hub.add(new THREE.Mesh(new THREE.SphereGeometry(0.95, 10, 10), frameMat));
+    hub.add(new THREE.Mesh(new THREE.SphereGeometry(0.95, 8, 8), frameMat));
 
     g.add(hub);
     this.windmillBlades.push(hub);
@@ -1195,8 +1425,6 @@ export class TrackSceneBuilder {
       new THREE.MeshStandardMaterial({ color: '#FAF0DD', roughness: 0.78 })
     );
     wall.position.y = 3.2;
-    wall.castShadow = true;
-    wall.receiveShadow = true;
     g.add(wall);
 
     const roof = new THREE.Mesh(
@@ -1206,10 +1434,8 @@ export class TrackSceneBuilder {
     roof.position.y = 8.2;
     roof.rotation.y = Math.PI / 4;
     roof.scale.set(1.18, 1, 0.9);
-    roof.castShadow = true;
     g.add(roof);
 
-    // Hand-drawn "郎 ラーメン" wooden signboard!
     const sign = new THREE.Mesh(
       new THREE.BoxGeometry(6.8, 2.1, 0.36),
       new THREE.MeshStandardMaterial({ map: tex.ramenSign, roughness: 0.55 })
@@ -1217,15 +1443,13 @@ export class TrackSceneBuilder {
     sign.position.set(0, 6.4, 4.48);
     g.add(sign);
 
-    // Red noren door curtains
-    const norenMat = new THREE.MeshStandardMaterial({ color: '#CF4E58', roughness: 0.72 });
-    for (let i = -2; i <= 2; i++) {
-      const cloth = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.9, 0.18), norenMat);
-      cloth.position.set(i * 1.4, 3.7, 4.42);
-      g.add(cloth);
-    }
+    const noren = new THREE.Mesh(
+      new THREE.BoxGeometry(6.6, 1.85, 0.18),
+      new THREE.MeshStandardMaterial({ color: '#CF4E58', roughness: 0.72 })
+    );
+    noren.position.set(0, 3.7, 4.42);
+    g.add(noren);
 
-    // Warm soft paper lanterns (low glare!)
     const lanternMat = new THREE.MeshStandardMaterial({
       color: '#FAE9A8',
       emissive: '#E5AE48',
@@ -1233,13 +1457,12 @@ export class TrackSceneBuilder {
       roughness: 0.48,
     });
     for (const lx of [-4.6, 4.6]) {
-      const lan = new THREE.Mesh(new THREE.SphereGeometry(0.68, 12, 10), lanternMat);
+      const lan = new THREE.Mesh(new THREE.SphereGeometry(0.68, 8, 8), lanternMat);
       lan.scale.set(0.85, 1.2, 0.85);
       lan.position.set(lx, 4.6, 4.6);
       g.add(lan);
     }
 
-    // Ramen Armor-san greeting outside the door!
     const chef = this.createArmorSan('#EAD07E');
     chef.position.set(5.6, 0, 5.2);
     chef.rotation.y = -0.35;
@@ -1256,20 +1479,7 @@ export class TrackSceneBuilder {
       new THREE.MeshStandardMaterial({ color: '#BA8556', roughness: 0.84 })
     );
     counter.position.y = 1.2;
-    counter.castShadow = true;
     g.add(counter);
-
-    const poleMat = new THREE.MeshStandardMaterial({ color: '#8A5D3B', roughness: 0.85 });
-    for (const [px, pz] of [
-      [-3.8, -2.1],
-      [3.8, -2.1],
-      [-3.8, 2.1],
-      [3.8, 2.1],
-    ]) {
-      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 5.2, 8), poleMat);
-      p.position.set(px, 2.6, pz);
-      g.add(p);
-    }
 
     const roof = new THREE.Mesh(
       new THREE.BoxGeometry(9.4, 0.5, 6.2),
@@ -1277,7 +1487,6 @@ export class TrackSceneBuilder {
     );
     roof.position.y = 5.4;
     roof.rotation.x = 0.08;
-    roof.castShadow = true;
     g.add(roof);
 
     const sign = new THREE.Mesh(
@@ -1287,14 +1496,12 @@ export class TrackSceneBuilder {
     sign.position.set(0, 6.2, 2.8);
     g.add(sign);
 
-    // Cute white coffee-shop owner behind the counter!
     const owner = new THREE.Mesh(
-      new THREE.SphereGeometry(0.95, 14, 12),
+      new THREE.SphereGeometry(0.95, 10, 10),
       new THREE.MeshStandardMaterial({ color: '#FAF8F4', roughness: 0.72 })
     );
     owner.position.set(0, 3.1, 0);
     g.add(owner);
-
     return g;
   }
 
@@ -1315,71 +1522,12 @@ export class TrackSceneBuilder {
       [15, 11, 5.4, 32, blueRoofMat],
       [0, 0, 7.6, 48, roofMat],
     ] as const) {
-      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.88, r, h, 14), wallMat);
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.88, r, h, 10), wallMat);
       cyl.position.set(tx, h * 0.5, tz);
       g.add(cyl);
-      const spire = new THREE.Mesh(new THREE.ConeGeometry(r * 1.15, h * 0.36, 14), rMat);
+      const spire = new THREE.Mesh(new THREE.ConeGeometry(r * 1.15, h * 0.36, 10), rMat);
       spire.position.set(tx, h + h * 0.18, tz);
       g.add(spire);
-    }
-    return g;
-  }
-
-  private createGrandstand(side: number, neon: boolean): THREE.Group {
-    const g = new THREE.Group();
-    const baseMat = new THREE.MeshStandardMaterial({
-      color: neon ? '#3D3B78' : '#FAF4EA',
-      roughness: 0.65,
-    });
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: neon ? '#C984C6' : side > 0 ? '#F090B4' : '#7BC4EE',
-      roughness: 0.55,
-    });
-
-    for (let row = 0; row < 3; row++) {
-      const step = new THREE.Mesh(new THREE.BoxGeometry(30, 1.4, 2.8), baseMat);
-      step.position.set(0, 0.7 + row * 1.4, -row * 2.5);
-      step.castShadow = !neon;
-      step.receiveShadow = true;
-      g.add(step);
-    }
-
-    const awning = new THREE.Mesh(new THREE.BoxGeometry(31.5, 0.5, 9.2), canopyMat);
-    awning.position.set(0, 8.6, -2.5);
-    awning.rotation.x = 0.14;
-    g.add(awning);
-
-    // Cheering Pajama Parties (パジャマパーティーズ: purple, blue, pink, yellow onesie fans!)
-    const pajamaHoodColors = ['#B898E8', '#7EC2EE', '#F49BB8', '#F6DF78'];
-    const faceMat = new THREE.MeshStandardMaterial({ color: '#FAF8F4', roughness: 0.74 });
-
-    for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 9; col++) {
-        const fan = new THREE.Group();
-        const hoodCol = pajamaHoodColors[(row * 3 + col) % pajamaHoodColors.length];
-        const hoodMat = new THREE.MeshStandardMaterial({ color: hoodCol, roughness: 0.75 });
-
-        const hood = new THREE.Mesh(new THREE.SphereGeometry(0.72, 12, 10), hoodMat);
-        fan.add(hood);
-        const face = new THREE.Mesh(new THREE.SphereGeometry(0.52, 10, 10), faceMat);
-        face.position.set(0, -0.02, 0.28);
-        fan.add(face);
-        for (const ex of [-0.46, 0.46]) {
-          const ear = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), hoodMat);
-          ear.position.set(ex, 0.58, 0);
-          fan.add(ear);
-        }
-
-        const baseY = 2.0 + row * 1.4;
-        fan.position.set((col - 4) * 3.1 + (row % 2) * 0.5, baseY, -row * 2.5 + 0.2);
-        g.add(fan);
-        this.spectators.push({
-          mesh: fan,
-          baseY,
-          phase: col * 0.7 + row * 1.9,
-          speed: 5.5 + (col % 3) * 1.1,
-        });
-      }
     }
     return g;
   }
@@ -1387,32 +1535,26 @@ export class TrackSceneBuilder {
   private createGiantPuddingIsland(): THREE.Group {
     const g = new THREE.Group();
     const plate = new THREE.Mesh(
-      new THREE.CylinderGeometry(20, 15, 2.8, 28),
+      new THREE.CylinderGeometry(20, 15, 2.8, 20),
       new THREE.MeshStandardMaterial({ color: '#FAF6EE', roughness: 0.45 })
     );
     plate.position.y = -1.4;
-    g.add(plate);
-
     const custard = new THREE.Mesh(
-      new THREE.CylinderGeometry(11.5, 15.5, 12.5, 28),
+      new THREE.CylinderGeometry(11.5, 15.5, 12.5, 20),
       new THREE.MeshStandardMaterial({ color: '#F7DF84', roughness: 0.42 })
     );
     custard.position.y = 6.2;
-    g.add(custard);
-
     const caramel = new THREE.Mesh(
-      new THREE.CylinderGeometry(11.6, 12.2, 3.2, 28),
+      new THREE.CylinderGeometry(11.6, 12.2, 3.2, 20),
       new THREE.MeshStandardMaterial({ color: '#9E542E', roughness: 0.35 })
     );
     caramel.position.y = 12.6;
-    g.add(caramel);
-
     const cherry = new THREE.Mesh(
-      new THREE.SphereGeometry(2.6, 14, 12),
+      new THREE.SphereGeometry(2.6, 10, 10),
       new THREE.MeshStandardMaterial({ color: '#E85E74', roughness: 0.32 })
     );
     cherry.position.y = 15.8;
-    g.add(cherry);
+    g.add(plate, custard, caramel, cherry);
     return g;
   }
 
@@ -1424,73 +1566,25 @@ export class TrackSceneBuilder {
       emissiveIntensity: 0.16,
       roughness: 0.65,
     });
-    const head = new THREE.Mesh(new THREE.SphereGeometry(2.2, 16, 14), mat);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(2.2, 12, 10), mat);
     head.position.y = 1.4;
-    const skirt = new THREE.Mesh(new THREE.ConeGeometry(2.6, 3.2, 16), mat);
+    const skirt = new THREE.Mesh(new THREE.ConeGeometry(2.6, 3.2, 12), mat);
     skirt.position.y = 0.2;
     g.add(head, skirt);
-
-    const eyeMat = new THREE.MeshBasicMaterial({ color: '#3A2A28' });
-    for (const ex of [-0.65, 0.65]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 8), eyeMat);
-      eye.position.set(ex, 1.5, 2.05);
-      g.add(eye);
-    }
     return g;
   }
 
   private createGiantMacaron(color: string): THREE.Group {
     const g = new THREE.Group();
-    const shellMat = new THREE.MeshStandardMaterial({
-      color,
-      emissive: color,
-      emissiveIntensity: 0.14,
-      roughness: 0.48,
-    });
+    const shellMat = new THREE.MeshStandardMaterial({ color, roughness: 0.48 });
     const creamMat = new THREE.MeshStandardMaterial({ color: '#FAF6EE', roughness: 0.55 });
-    const top = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.2, 1.8, 18), shellMat);
+    const top = new THREE.Mesh(new THREE.CylinderGeometry(3.8, 4.2, 1.8, 14), shellMat);
     top.position.y = 1.45;
-    const bot = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.8, 1.8, 18), shellMat);
+    const bot = new THREE.Mesh(new THREE.CylinderGeometry(4.2, 3.8, 1.8, 14), shellMat);
     bot.position.y = -1.45;
-    const cream = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.0, 1.2, 18), creamMat);
+    const cream = new THREE.Mesh(new THREE.CylinderGeometry(4.0, 4.0, 1.2, 14), creamMat);
     g.add(top, bot, cream);
     g.rotation.z = 0.3;
-    return g;
-  }
-
-  private createStarCandy(color: string): THREE.Group {
-    const g = new THREE.Group();
-    const mat = new THREE.MeshStandardMaterial({
-      color,
-      emissive: color,
-      emissiveIntensity: 0.28,
-      roughness: 0.38,
-    });
-    const core = new THREE.Mesh(new THREE.OctahedronGeometry(3.0, 0), mat);
-    const cross = new THREE.Mesh(new THREE.OctahedronGeometry(3.0, 0), mat);
-    cross.rotation.set(Math.PI / 4, Math.PI / 4, 0);
-    g.add(core, cross);
-    return g;
-  }
-
-  private createFloatingLantern(color: string): THREE.Group {
-    const g = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.SphereGeometry(2.2, 14, 12),
-      new THREE.MeshStandardMaterial({
-        color,
-        emissive: color,
-        emissiveIntensity: 0.34,
-        roughness: 0.42,
-      })
-    );
-    body.scale.set(0.88, 1.25, 0.88);
-    const capMat = new THREE.MeshStandardMaterial({ color: '#EED274', roughness: 0.45 });
-    const topCap = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.25, 0.48, 10), capMat);
-    topCap.position.y = 2.65;
-    const botCap = new THREE.Mesh(new THREE.CylinderGeometry(1.15, 0.85, 0.48, 10), capMat);
-    botCap.position.y = -2.65;
-    g.add(body, topCap, botCap);
     return g;
   }
 
@@ -1638,16 +1732,28 @@ export class TrackSceneBuilder {
       if (mat.map) mat.map.offset.y -= dt * 2.2;
     }
 
-    // Gentle non-blinding wave pulse on corner signs
     for (const ts of this.turnSigns) {
       const wave = 0.5 + 0.5 * Math.sin(elapsed * 4.5 - ts.phase);
       ts.mat.emissiveIntensity = 0.2 + wave * 0.42;
     }
 
-    for (const c of this.clouds) {
-      c.mesh.position.x += c.speed * dt;
-      if (c.mesh.position.x > 480) c.mesh.position.x = -480;
-      c.mesh.position.y = c.baseY + Math.sin(elapsed * 0.42 + c.phase) * 1.4;
+    // Smoothly drift batched clouds (1 DrawCall!)
+    if (this.cloudInst) {
+      for (let i = 0; i < this.cloudPuffs.length; i++) {
+        const cp = this.cloudPuffs[i];
+        cp.baseX += cp.speed * dt;
+        if (cp.baseX > 490) cp.baseX = -490;
+        this.tmpDummy.position.set(
+          cp.baseX,
+          cp.baseY + Math.sin(elapsed * 0.42 + cp.phase) * 1.4,
+          cp.baseZ
+        );
+        this.tmpDummy.rotation.set(0, 0, 0);
+        this.tmpDummy.scale.set(cp.sx, cp.sy, cp.sz);
+        this.tmpDummy.updateMatrix();
+        this.cloudInst.setMatrixAt(i, this.tmpDummy.matrix);
+      }
+      this.cloudInst.instanceMatrix.needsUpdate = true;
     }
 
     for (const b of this.balloons) {
@@ -1668,9 +1774,7 @@ export class TrackSceneBuilder {
       item.obj.rotation.y += dt * item.rotSpeed;
     }
 
-    for (const sp of this.spectators) {
-      sp.mesh.position.y = sp.baseY + Math.abs(Math.sin(elapsed * sp.speed + sp.phase)) * 0.48;
-    }
+    this.updateSpectatorInstances(elapsed);
 
     if (this.ambientPetals) {
       this.ambientPetals.rotation.y += dt * 0.015;
