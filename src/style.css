@@ -18,6 +18,8 @@
   box-sizing: border-box;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -27,7 +29,10 @@ body,
   padding: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
+  overscroll-behavior: none;
+  touch-action: none;
   font-family: var(--font-display);
   color: var(--ink);
   background: #87d6ff;
@@ -81,8 +86,8 @@ body,
 /* Global Sound Toggle top-right floating pill */
 .global-audio-btn {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  top: calc(env(safe-area-inset-top, 0px) + 14px);
+  right: calc(env(safe-area-inset-right, 0px) + 14px);
   z-index: 50;
   pointer-events: auto;
   width: 46px;
@@ -267,8 +272,11 @@ body,
 .select-panel {
   pointer-events: auto;
   width: min(520px, 49vw);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: rgba(255, 253, 248, 0.93);
   backdrop-filter: blur(12px);
   border: 4px solid #ffffff;
@@ -474,6 +482,11 @@ body,
 
 .track-modal {
   width: min(880px, 94vw);
+  max-height: calc(100dvh - 28px);
+  overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: rgba(255, 253, 248, 0.94);
   border: 4px solid #ffffff;
   border-radius: 34px;
@@ -563,8 +576,8 @@ body,
 /* Top-Left: Item Roulette Box */
 .hud-item-wrap {
   position: fixed;
-  top: 16px;
-  left: 20px;
+  top: calc(env(safe-area-inset-top, 0px) + 14px);
+  left: calc(env(safe-area-inset-left, 0px) + 18px);
   display: flex;
   align-items: center;
   gap: 12px;
@@ -645,14 +658,36 @@ body,
   font-weight: 900;
 }
 
-/* Top-Right: Lap + Time + Pause */
+/* Top-Right: Lap + Time + Auto-Accel + Pause */
 .hud-top-right {
   position: fixed;
-  top: 16px;
-  right: 74px;
+  top: calc(env(safe-area-inset-top, 0px) + 14px);
+  right: calc(env(safe-area-inset-right, 0px) + 70px);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+}
+
+.hud-auto-btn {
+  display: none;
+  pointer-events: auto;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 2.5px solid #ffffff;
+  background: rgba(255, 253, 248, 0.88);
+  color: #6f6687;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 4px 0 rgba(52, 43, 71, 0.14);
+  white-space: nowrap;
+}
+
+.hud-auto-btn.on {
+  background: linear-gradient(180deg, #98f0ae, #5ed481);
+  color: #164b28;
 }
 
 .hud-pill {
@@ -1050,6 +1085,11 @@ body,
 .results-panel {
   pointer-events: auto;
   width: min(460px, 46vw);
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   background: rgba(255, 253, 248, 0.93);
   backdrop-filter: blur(12px);
   border: 4px solid #ffffff;
@@ -1158,18 +1198,33 @@ body,
   color: var(--ink);
 }
 
-/* Touch controls — automatically visible on mobile/tablet touchscreens */
+/* ==================== MULTI-TOUCH CONTROLS ==================== */
 .touch-controls {
   display: none;
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 18px;
-  padding: 0 18px;
+  bottom: 0;
+  padding: 0 calc(env(safe-area-inset-right, 0px) + 18px)
+    calc(env(safe-area-inset-bottom, 0px) + 18px)
+    calc(env(safe-area-inset-left, 0px) + 18px);
   justify-content: space-between;
   align-items: flex-end;
   pointer-events: none;
   z-index: 25;
+}
+
+.touch-controls.touch-active {
+  display: flex;
+}
+
+#ui-root.is-touch-mode .hud-controls-bar {
+  display: none;
+}
+
+#ui-root.is-touch-mode .hud-auto-btn {
+  display: inline-flex;
+  align-items: center;
 }
 
 @media (pointer: coarse) {
@@ -1179,74 +1234,743 @@ body,
   .hud-controls-bar {
     display: none;
   }
-  .hud-minimap-card {
-    bottom: 130px;
-    width: 118px;
-    height: 118px;
-  }
-  .hud-bottom-right {
-    bottom: 146px;
+  .hud-auto-btn {
+    display: inline-flex;
+    align-items: center;
   }
 }
 
-.touch-cluster {
-  display: flex;
-  gap: 10px;
-  align-items: center;
+.touch-left-zone {
   pointer-events: auto;
+  display: flex;
+  align-items: center;
 }
 
-.touch-btn {
+/* Smooth continuous analog Steering Pad — slide seamlessly between left & right! */
+.steer-pad {
+  position: relative;
+  width: 192px;
+  height: 82px;
+  border-radius: 999px;
+  border: 3.5px solid rgba(255, 255, 255, 0.88);
+  background: linear-gradient(180deg, rgba(255, 253, 248, 0.56), rgba(235, 242, 255, 0.44));
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 22px rgba(28, 32, 68, 0.24), inset 0 2px 6px rgba(255, 255, 255, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px;
+  touch-action: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+.steer-pad.steer-left {
+  border-color: #6bcfff;
+  box-shadow: 0 8px 22px rgba(74, 168, 240, 0.36);
+}
+
+.steer-pad.steer-right {
+  border-color: #ff8ab8;
+  box-shadow: 0 8px 22px rgba(244, 114, 156, 0.36);
+}
+
+.steer-arrow {
+  font-size: 20px;
+  font-weight: 900;
+  color: rgba(52, 43, 71, 0.52);
+  pointer-events: none;
+  transition: color 0.1s, transform 0.1s;
+}
+
+.steer-pad.steer-left .steer-arrow.left {
+  color: #2c8fe0;
+  transform: scale(1.22);
+}
+
+.steer-pad.steer-right .steer-arrow.right {
+  color: #e04a84;
+  transform: scale(1.22);
+}
+
+.steer-thumb {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin-left: -31px;
+  margin-top: -31px;
   width: 62px;
   height: 62px;
   border-radius: 50%;
-  border: 3px solid rgba(255, 255, 255, 0.9);
-  background: rgba(255, 253, 248, 0.72);
-  backdrop-filter: blur(6px);
+  border: 3.5px solid #ffffff;
+  background: linear-gradient(180deg, #ffffff 0%, #ffeef5 100%);
+  box-shadow: 0 5px 14px rgba(42, 34, 72, 0.28);
+  pointer-events: none;
+  transition: transform 0.04s linear;
+}
+
+/* Ergonomic Right-Hand Fan Action Buttons */
+.touch-right-zone {
+  position: relative;
+  width: 210px;
+  height: 158px;
+  pointer-events: none;
+}
+
+.touch-btn {
+  position: absolute;
+  pointer-events: auto;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.92);
+  background: rgba(255, 253, 248, 0.78);
+  backdrop-filter: blur(8px);
   color: var(--ink);
   font-family: var(--font-display);
-  font-size: 16px;
   font-weight: 900;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 5px 14px rgba(34, 30, 68, 0.24);
+  box-shadow: 0 6px 16px rgba(34, 30, 68, 0.26);
   touch-action: none;
+  transition: transform 0.1s ease, box-shadow 0.12s ease, border-color 0.12s ease;
 }
 
 .touch-btn.active {
-  transform: scale(0.92);
-  background: rgba(255, 133, 184, 0.88);
-  color: #fff;
+  transform: scale(0.91);
 }
 
-.touch-btn.gas {
-  background: rgba(102, 224, 146, 0.8);
+/* Primary Right-Thumb Anchor: Large Drift / Hop / Trick / Rocket-Start button */
+.touch-drift {
+  right: 0;
+  bottom: 0;
+  width: 86px;
+  height: 86px;
+  background: linear-gradient(180deg, rgba(114, 210, 255, 0.9), rgba(62, 162, 242, 0.88));
+  color: #ffffff;
+  text-shadow: 0 2px 0 rgba(20, 76, 138, 0.35);
 }
 
-.touch-btn.drift {
-  background: rgba(98, 200, 255, 0.82);
+.touch-drift-title {
+  font-size: 20px;
+  line-height: 1.05;
 }
 
-.touch-btn.item {
-  background: rgba(255, 214, 78, 0.88);
+.touch-drift-sub {
+  font-size: 10px;
+  opacity: 0.92;
 }
 
-@media (max-width: 860px) {
+.touch-drift.tier-1 {
+  border-color: #78f0ff;
+  box-shadow: 0 0 18px rgba(72, 214, 255, 0.8);
+}
+
+.touch-drift.tier-2 {
+  background: linear-gradient(180deg, rgba(255, 212, 82, 0.94), rgba(242, 136, 36, 0.92));
+  border-color: #fff2a6;
+  box-shadow: 0 0 20px rgba(245, 152, 50, 0.85);
+}
+
+.touch-drift.tier-3 {
+  background: linear-gradient(180deg, rgba(248, 122, 224, 0.95), rgba(178, 76, 240, 0.92));
+  border-color: #ffd4f8;
+  box-shadow: 0 0 22px rgba(232, 90, 224, 0.9);
+}
+
+/* Item Button (Upper-Left of Drift) — displays live item SVG icon! */
+.touch-item {
+  right: 78px;
+  bottom: 72px;
+  width: 68px;
+  height: 68px;
+  padding: 6px;
+  background: linear-gradient(180deg, rgba(255, 242, 178, 0.9), rgba(248, 206, 84, 0.88));
+  color: #5d3b0b;
+}
+
+.touch-item svg {
+  width: 48px;
+  height: 48px;
+  pointer-events: none;
+}
+
+.touch-item-label {
+  font-size: 14px;
+  font-weight: 900;
+}
+
+.touch-item.has-item {
+  border-color: #ff85b8;
+  box-shadow: 0 0 18px rgba(255, 133, 184, 0.65);
+}
+
+.touch-item.trailing {
+  border-color: #5cd8ff;
+  box-shadow: 0 0 18px rgba(92, 216, 255, 0.8);
+}
+
+/* Taunt Button (Top-Right above Drift) */
+.touch-taunt {
+  right: 6px;
+  bottom: 100px;
+  width: 54px;
+  height: 54px;
+  font-size: 22px;
+  background: linear-gradient(180deg, rgba(255, 232, 242, 0.92), rgba(255, 186, 214, 0.88));
+}
+
+.touch-taunt.cooling {
+  opacity: 0.45;
+}
+
+/* Secondary Brake Button */
+.touch-brake {
+  right: 100px;
+  bottom: 6px;
+  width: 52px;
+  height: 52px;
+  font-size: 13px;
+  background: rgba(255, 253, 248, 0.72);
+  color: #6a6082;
+}
+
+/* Optional Manual Gas Button (shown when Auto-Accel is turned OFF) */
+.touch-gas {
+  right: 158px;
+  bottom: 8px;
+  width: 56px;
+  height: 56px;
+  font-size: 14px;
+  background: linear-gradient(180deg, rgba(132, 232, 162, 0.9), rgba(74, 198, 114, 0.88));
+  color: #164b28;
+}
+
+/* ==================== MOBILE PORTRAIT LAYOUT ==================== */
+@media (orientation: portrait) and (max-width: 900px) {
+  .title-screen {
+    padding: calc(env(safe-area-inset-top, 0px) + 36px) 16px
+      calc(env(safe-area-inset-bottom, 0px) + 34px);
+  }
+  .title-main {
+    font-size: clamp(38px, 11vw, 56px);
+    -webkit-text-stroke: 2.5px #ff5f98;
+  }
+  .title-cta {
+    font-size: 20px;
+    padding: 14px 36px;
+  }
+  .feature-pill {
+    font-size: 11.5px;
+    padding: 5px 11px;
+  }
+
+  /* Upper half shows centered 3D Showcase; lower half holds scrollable Character Drawer! */
   .select-char-screen,
   .podium-screen {
     align-items: flex-end;
     justify-content: center;
-    padding: 14px;
+    padding: 0 10px calc(env(safe-area-inset-bottom, 0px) + 10px);
   }
   .select-panel,
   .results-panel {
-    width: 96vw;
+    width: 100%;
+    max-width: 540px;
+    max-height: 47dvh;
+    border-radius: 26px;
+    padding: 14px 16px;
+  }
+  .panel-title {
+    font-size: 18px;
+  }
+  .char-grid {
+    gap: 7px;
+    margin-bottom: 10px;
+  }
+  .char-card {
+    padding: 7px 10px;
+    border-radius: 14px;
+  }
+  .char-name {
+    font-size: 14.5px;
+  }
+  .char-role {
+    font-size: 11px;
+  }
+  .char-desc {
+    font-size: 12px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+  .stats-box {
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  /* Track Select stacked cleanly in portrait */
+  .select-track-screen {
+    padding: calc(env(safe-area-inset-top, 0px) + 14px) 12px
+      calc(env(safe-area-inset-bottom, 0px) + 14px);
+  }
+  .track-modal {
+    padding: 18px 16px;
+    border-radius: 26px;
   }
   .track-cards {
     grid-template-columns: 1fr;
+    gap: 12px;
+    margin: 12px 0 16px;
   }
-  .hud-controls-bar {
+  .track-preview-banner {
+    height: 124px;
+  }
+  .track-preview-canvas {
+    width: 190px;
+    height: 118px;
+  }
+  .track-card-body {
+    padding: 11px 14px 13px;
+  }
+  .track-card-title {
+    font-size: 17px;
+  }
+
+  /* Portrait Racing HUD: wide open road view + non-overlapping thumb zones */
+  .global-audio-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .hud-item-box {
+    width: 58px;
+    height: 58px;
+    border-radius: 18px;
+    border-width: 3px;
+  }
+  .hud-item-box svg {
+    width: 40px;
+    height: 40px;
+  }
+  .hud-item-meta {
+    display: none !important;
+  }
+  .hud-top-right {
+    right: calc(env(safe-area-inset-right, 0px) + 58px);
+    gap: 6px;
+  }
+  .hud-time-pill {
     display: none;
+  }
+  .hud-pill {
+    padding: 5px 10px;
+    border-radius: 14px;
+    border-width: 2.5px;
+    gap: 5px;
+  }
+  .hud-pill-label {
+    font-size: 10px;
+  }
+  .hud-pill-val {
+    font-size: 16px;
+  }
+  .hud-pause-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .hud-auto-btn {
+    height: 34px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  /* Move minimap to upper-left beneath item box, safely clear of steering pad! */
+  .hud-minimap-card {
+    top: calc(env(safe-area-inset-top, 0px) + 80px);
+    bottom: auto;
+    left: calc(env(safe-area-inset-left, 0px) + 12px);
+    width: 102px;
+    height: 102px;
+    border-radius: 20px;
+    padding: 5px;
+  }
+
+  /* Position Rank + Speed + Drift meter cleanly above right-hand touch controls */
+  .hud-bottom-right {
+    right: calc(env(safe-area-inset-right, 0px) + 14px);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + 188px);
+    gap: 5px;
+  }
+  .hud-rank-badge {
+    font-size: 44px;
+    -webkit-text-stroke: 2px #ffffff;
+  }
+  .hud-rank-suffix {
+    font-size: 18px;
+  }
+  .hud-speed-pill {
+    padding: 5px 10px;
+    min-width: 78px;
+    border-radius: 14px;
+  }
+  .hud-speed-num {
+    font-size: 20px;
+  }
+  .hud-drift-bar {
+    width: 146px;
+    height: 12px;
+  }
+
+  .hud-center-stage {
+    top: 17%;
+    width: 90vw;
+  }
+  .countdown-num {
+    font-size: 86px;
+  }
+  .rocket-tip {
+    font-size: 12px;
+    padding: 6px 14px;
+    text-align: center;
+  }
+  .boost-flash-banner {
+    font-size: 26px;
+  }
+  .warning-banner {
+    font-size: 13px;
+    padding: 7px 14px;
+  }
+
+  /* Podium header compact at top-left in portrait */
+  .podium-banner-top {
+    top: calc(env(safe-area-inset-top, 0px) + 12px);
+    left: 12px;
+    padding: 8px 16px;
+    border-radius: 18px;
+  }
+  .podium-banner-top h2 {
+    font-size: 20px;
+  }
+  .podium-banner-top p {
+    font-size: 11px;
+  }
+
+  /* Comfortable portrait thumb sizing */
+  .steer-pad {
+    width: 168px;
+    height: 76px;
+  }
+  .touch-right-zone {
+    width: 184px;
+    height: 152px;
+  }
+  .touch-drift {
+    width: 80px;
+    height: 80px;
+  }
+  .touch-item {
+    right: 72px;
+    bottom: 68px;
+    width: 62px;
+    height: 62px;
+  }
+  .touch-taunt {
+    right: 4px;
+    bottom: 94px;
+    width: 50px;
+    height: 50px;
+  }
+  .touch-brake {
+    right: 90px;
+    bottom: 6px;
+    width: 48px;
+    height: 48px;
+  }
+}
+
+/* ==================== MOBILE LANDSCAPE COMPACT LAYOUT ==================== */
+@media (max-height: 540px) and (orientation: landscape) {
+  .title-screen {
+    padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px
+      calc(env(safe-area-inset-bottom, 0px) + 14px);
+  }
+  .title-badge {
+    font-size: 11px;
+    padding: 4px 12px;
+    margin-bottom: 4px;
+  }
+  .title-main {
+    font-size: clamp(32px, 10vh, 50px);
+    -webkit-text-stroke: 2.2px #ff5f98;
+  }
+  .title-sub {
+    font-size: 15px;
+    margin-top: 2px;
+  }
+  .title-cta {
+    font-size: 18px;
+    padding: 10px 34px;
+  }
+  .title-feature-pills {
+    gap: 6px;
+  }
+  .feature-pill {
+    font-size: 11px;
+    padding: 4px 10px;
+  }
+
+  /* Landscape Character Select & Podium: right panel compact, left 3D showcase crystal clear! */
+  .select-char-screen,
+  .podium-screen {
+    padding: 10px calc(env(safe-area-inset-right, 0px) + 14px) 10px 14px;
+  }
+  .select-panel,
+  .results-panel {
+    width: min(410px, 52vw);
+    max-height: calc(100dvh - 20px);
+    padding: 12px 14px;
+    border-radius: 22px;
+  }
+  .panel-header {
+    margin-bottom: 8px;
+  }
+  .panel-title {
+    font-size: 16px;
+  }
+  .char-grid {
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .char-card {
+    padding: 6px 8px;
+    border-radius: 13px;
+  }
+  .char-name {
+    font-size: 13px;
+  }
+  .char-jp,
+  .char-role {
+    font-size: 10px;
+  }
+  .char-desc {
+    font-size: 11px;
+    padding: 6px 9px;
+    margin-bottom: 8px;
+  }
+  .stats-box {
+    gap: 4px;
+    margin-bottom: 10px;
+  }
+  .stat-row {
+    font-size: 11px;
+  }
+  .panel-footer .candy-btn,
+  .results-actions .candy-btn {
+    font-size: 13px;
+    padding: 8px 10px;
+  }
+
+  /* Landscape Track Select: both track cards side-by-side cleanly in one screen! */
+  .track-modal {
+    padding: 14px 18px;
+    border-radius: 24px;
+  }
+  .track-cards {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+    margin: 8px 0 12px;
+  }
+  .track-preview-banner {
+    height: 98px;
+  }
+  .track-preview-canvas {
+    width: 170px;
+    height: 94px;
+  }
+  .track-card-body {
+    padding: 8px 12px 10px;
+  }
+  .track-card-title {
+    font-size: 15px;
+    margin-bottom: 2px;
+  }
+  .track-card-sub {
+    font-size: 11px;
+  }
+
+  /* Landscape Racing HUD: sleek low-profile top bar + wide center sightline */
+  .global-audio-btn {
+    top: 10px;
+    right: calc(env(safe-area-inset-right, 0px) + 12px);
+    width: 36px;
+    height: 36px;
+  }
+  .hud-item-wrap {
+    top: 10px;
+    left: calc(env(safe-area-inset-left, 0px) + 14px);
+  }
+  .hud-item-box {
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    border-width: 3px;
+  }
+  .hud-item-box svg {
+    width: 36px;
+    height: 36px;
+  }
+  .hud-item-meta {
+    display: none !important;
+  }
+  .hud-top-right {
+    top: 10px;
+    right: calc(env(safe-area-inset-right, 0px) + 56px);
+    gap: 6px;
+  }
+  .hud-pill {
+    padding: 4px 10px;
+    border-radius: 12px;
+    border-width: 2px;
+    gap: 5px;
+  }
+  .hud-pill-label {
+    font-size: 10px;
+  }
+  .hud-pill-val {
+    font-size: 15px;
+  }
+  .hud-pause-btn {
+    width: 36px;
+    height: 36px;
+  }
+  .hud-auto-btn {
+    height: 34px;
+    padding: 0 9px;
+    font-size: 11px;
+  }
+
+  /* Minimap tucked compactly below top-left item box, zero overlap with steering pad! */
+  .hud-minimap-card {
+    top: 70px;
+    bottom: auto;
+    left: calc(env(safe-area-inset-left, 0px) + 14px);
+    width: 86px;
+    height: 86px;
+    border-radius: 18px;
+    padding: 4px;
+  }
+
+  /* Rank + Speed + Drift docked neatly in upper-right below top bar so right thumb zone stays huge! */
+  .hud-bottom-right {
+    top: 56px;
+    bottom: auto;
+    right: calc(env(safe-area-inset-right, 0px) + 14px);
+    gap: 4px;
+  }
+  .hud-rank-badge {
+    font-size: 38px;
+    -webkit-text-stroke: 2px #ffffff;
+  }
+  .hud-rank-suffix {
+    font-size: 16px;
+  }
+  .hud-speed-pill {
+    padding: 4px 9px;
+    min-width: 72px;
+    border-radius: 12px;
+    border-width: 2px;
+  }
+  .hud-speed-num {
+    font-size: 18px;
+  }
+  .hud-drift-bar {
+    width: 136px;
+    height: 11px;
+  }
+
+  .hud-center-stage {
+    top: 14%;
+  }
+  .countdown-num {
+    font-size: 72px;
+  }
+  .rocket-tip {
+    font-size: 12px;
+    padding: 5px 14px;
+  }
+  .boost-flash-banner {
+    font-size: 26px;
+  }
+  .warning-banner {
+    font-size: 13px;
+    padding: 6px 14px;
+  }
+
+  .podium-banner-top {
+    top: 10px;
+    left: calc(env(safe-area-inset-left, 0px) + 14px);
+    padding: 7px 14px;
+    border-radius: 16px;
+  }
+  .podium-banner-top h2 {
+    font-size: 18px;
+  }
+  .podium-banner-top p {
+    font-size: 11px;
+  }
+
+  /* Sleek landscape thumb controls respecting notched edges */
+  .touch-controls {
+    padding: 0 calc(env(safe-area-inset-right, 0px) + 16px)
+      calc(env(safe-area-inset-bottom, 0px) + 12px)
+      calc(env(safe-area-inset-left, 0px) + 16px);
+  }
+  .steer-pad {
+    width: 180px;
+    height: 74px;
+  }
+  .steer-thumb {
+    width: 56px;
+    height: 56px;
+    margin-left: -28px;
+    margin-top: -28px;
+  }
+  .touch-right-zone {
+    width: 196px;
+    height: 142px;
+  }
+  .touch-drift {
+    width: 78px;
+    height: 78px;
+  }
+  .touch-drift-title {
+    font-size: 18px;
+  }
+  .touch-item {
+    right: 72px;
+    bottom: 62px;
+    width: 60px;
+    height: 60px;
+  }
+  .touch-item svg {
+    width: 42px;
+    height: 42px;
+  }
+  .touch-taunt {
+    right: 4px;
+    bottom: 88px;
+    width: 48px;
+    height: 48px;
+    font-size: 19px;
+  }
+  .touch-brake {
+    right: 90px;
+    bottom: 4px;
+    width: 46px;
+    height: 46px;
+    font-size: 12px;
+  }
+  .touch-gas {
+    right: 144px;
+    bottom: 4px;
+    width: 50px;
+    height: 50px;
   }
 }

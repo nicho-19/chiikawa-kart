@@ -39,6 +39,16 @@ export class CameraController {
     this.camera.updateProjectionMatrix();
   }
 
+  public isPortrait(): boolean {
+    return this.camera.aspect < 0.95;
+  }
+
+  private getPortraitFovBonus(): number {
+    if (this.camera.aspect >= 0.95) return 0;
+    // Smoothly widen vertical FOV in portrait so horizontal track view stays generous
+    return THREE.MathUtils.clamp((0.95 - this.camera.aspect) * 40, 4, 20);
+  }
+
   public snapToFollow(target: CameraTargetState): void {
     this.computeFollowDesired(target, this.tmpTargetPos, this.tmpTargetLook);
     this.currentPos.copy(this.tmpTargetPos);
@@ -67,11 +77,13 @@ export class CameraController {
     this.currentPos.lerp(this.tmpTargetPos, posLerp);
     this.currentLookAt.lerp(this.tmpTargetLook, lookLerp);
 
-    const desiredFov = target.isBoosting
-      ? 71
-      : target.isTaunting
-        ? 57
-        : 60 + Math.min(1, Math.max(0, target.speedRatio)) * 5.5;
+    const portraitBoost = this.getPortraitFovBonus();
+    const desiredFov =
+      (target.isBoosting
+        ? 71
+        : target.isTaunting
+          ? 57
+          : 60 + Math.min(1, Math.max(0, target.speedRatio)) * 5.5) + portraitBoost;
     this.currentFov += (desiredFov - this.currentFov) * (1 - Math.exp(-dt * 7.0));
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
@@ -95,15 +107,18 @@ export class CameraController {
     outPos: THREE.Vector3,
     outLook: THREE.Vector3
   ): void {
-    const dist = target.isBoosting
-      ? 8.5
-      : target.isTaunting
-        ? 6.9
-        : 7.7 + target.speedRatio * 0.55;
-    const height = target.isBoosting ? 3.55 : target.isTaunting ? 3.45 : 3.9;
+    const portrait = this.isPortrait();
+    const dist =
+      (target.isBoosting
+        ? 8.5
+        : target.isTaunting
+          ? 6.9
+          : 7.7 + target.speedRatio * 0.55) + (portrait ? 1.35 : 0);
+    const height =
+      (target.isBoosting ? 3.55 : target.isTaunting ? 3.45 : 3.9) + (portrait ? 0.65 : 0);
 
     this.tmpRight.crossVectors(target.forward, this.tmpWorldUp).normalize();
-    const driftShift = -target.driftDir * 1.05;
+    const driftShift = -target.driftDir * (portrait ? 0.65 : 1.05);
 
     outPos
       .copy(target.position)
@@ -113,8 +128,9 @@ export class CameraController {
 
     outLook
       .copy(target.position)
-      .addScaledVector(target.forward, target.isTaunting ? 6.5 : 10.0);
-    outLook.y += target.isTaunting ? 1.8 : 1.5;
+      .addScaledVector(target.forward, target.isTaunting ? 6.5 : portrait ? 8.5 : 10.0);
+    // In portrait, look slightly lower so the kart sits nicely above the bottom thumb controls
+    outLook.y += target.isTaunting ? 1.8 : portrait ? 0.95 : 1.5;
   }
 
   public updateTitleCruise(
@@ -139,7 +155,8 @@ export class CameraController {
     const k = 1 - Math.exp(-dt * 4.5);
     this.currentPos.lerp(this.tmpTargetPos, k);
     this.currentLookAt.lerp(this.tmpTargetLook, k);
-    this.currentFov += (56 - this.currentFov) * k;
+    const targetFov = 56 + this.getPortraitFovBonus();
+    this.currentFov += (targetFov - this.currentFov) * k;
     this.camera.fov = this.currentFov;
     this.camera.updateProjectionMatrix();
     this.camera.position.copy(this.currentPos);

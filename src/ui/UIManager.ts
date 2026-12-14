@@ -32,6 +32,8 @@ export interface UICallbacks {
   onQuitToTrackSelect: () => void;
   onToggleMute: () => boolean;
   onVirtualKey?: (code: string, pressed: boolean) => void;
+  onTouchSteer?: (axis: number) => void;
+  onToggleAutoAccel?: () => boolean;
 }
 
 export class UIManager {
@@ -44,6 +46,8 @@ export class UIManager {
   private selectedChar: CharacterId = 'chiikawa';
   private selectedTrack: TrackId = 'sunflower_meadow';
   private currentState: GameState = 'TITLE';
+  private isTouchMode = false;
+  private autoAccel = false;
 
   // Cached HUD DOM references for 60FPS zero-layout-thrash updates
   private hudRefs: {
@@ -59,6 +63,12 @@ export class UIManager {
     driftBar: HTMLElement;
     driftFill: HTMLElement;
     tauntPill: HTMLElement;
+    touchControls: HTMLElement;
+    touchDriftBtn: HTMLElement;
+    touchItemBtn: HTMLElement;
+    touchTauntBtn: HTMLElement;
+    touchGasBtn: HTMLElement;
+    autoAccelBtn: HTMLElement;
     minimapCanvas: HTMLCanvasElement;
     minimapCtx: CanvasRenderingContext2D;
     centerStage: HTMLElement;
@@ -94,6 +104,18 @@ export class UIManager {
 
   public setTrackSpline(spline: TrackSpline): void {
     this.currentSpline = spline;
+  }
+
+  public setTouchOptions(isTouchMode: boolean, autoAccel: boolean): void {
+    this.isTouchMode = isTouchMode;
+    this.autoAccel = autoAccel;
+    this.root.classList.toggle('is-touch-mode', isTouchMode);
+    if (this.hudRefs) {
+      this.hudRefs.touchControls.classList.toggle('touch-active', isTouchMode);
+      this.hudRefs.touchGasBtn.style.display = autoAccel ? 'none' : 'flex';
+      this.hudRefs.autoAccelBtn.classList.toggle('on', autoAccel);
+      this.hudRefs.autoAccelBtn.textContent = autoAccel ? '⚡自动加速' : '手动油门';
+    }
   }
 
   public setState(
@@ -363,14 +385,17 @@ export class UIManager {
         </div>
 
         <div class="hud-top-right">
-          <div class="hud-pill">
+          <div class="hud-pill hud-lap-pill">
             <span class="hud-pill-label">LAP</span>
             <span class="hud-pill-val" id="hud-lap-val">1/3</span>
           </div>
-          <div class="hud-pill">
+          <div class="hud-pill hud-time-pill">
             <span class="hud-pill-label">TIME</span>
             <span class="hud-pill-val" id="hud-time-val">00:00.0</span>
           </div>
+          <button class="hud-auto-btn ${this.autoAccel ? 'on' : ''}" id="btn-auto-accel" title="切换自动加速">
+            ${this.autoAccel ? '⚡自动加速' : '手动油门'}
+          </button>
           <button class="hud-pause-btn" id="btn-hud-pause" title="暂停 (Esc)">${ICON_PAUSE}</button>
         </div>
 
@@ -400,16 +425,26 @@ export class UIManager {
           </div>
         </div>
 
-        <div class="touch-controls">
-          <div class="touch-cluster">
-            <button class="touch-btn" data-vkey="KeyA">◀</button>
-            <button class="touch-btn" data-vkey="KeyD">▶</button>
+        <div class="touch-controls ${this.isTouchMode ? 'touch-active' : ''}" id="hud-touch-controls">
+          <div class="touch-left-zone">
+            <div class="steer-pad" id="touch-steer-pad" role="slider" aria-label="转向滑盘">
+              <span class="steer-arrow left">◀</span>
+              <div class="steer-thumb" id="touch-steer-thumb"></div>
+              <span class="steer-arrow right">▶</span>
+            </div>
           </div>
-          <div class="touch-cluster">
-            <button class="touch-btn" data-vkey="KeyC">💬</button>
-            <button class="touch-btn item" data-vkey="KeyE">道具</button>
-            <button class="touch-btn drift" data-vkey="Space">漂移</button>
-            <button class="touch-btn gas" data-vkey="KeyW">加速</button>
+
+          <div class="touch-right-zone">
+            <button class="touch-btn touch-brake" data-vkey="KeyS">刹车</button>
+            <button class="touch-btn touch-taunt" id="touch-taunt-btn" data-vkey="KeyC">💬</button>
+            <button class="touch-btn touch-item" id="touch-item-btn" data-vkey="KeyE">
+              <span class="touch-item-label">道具</span>
+            </button>
+            <button class="touch-btn touch-gas" id="touch-gas-btn" data-vkey="KeyW" style="display:${this.autoAccel ? 'none' : 'flex'}">加速</button>
+            <button class="touch-btn touch-drift" id="touch-drift-btn" data-vkey="Space">
+              <span class="touch-drift-title">漂移</span>
+              <span class="touch-drift-sub">跳 / 特技</span>
+            </button>
           </div>
         </div>
       </div>
@@ -429,6 +464,12 @@ export class UIManager {
       driftBar: this.screenContainer.querySelector('#hud-drift-bar')!,
       driftFill: this.screenContainer.querySelector('#hud-drift-fill')!,
       tauntPill: this.screenContainer.querySelector('#hud-taunt-pill')!,
+      touchControls: this.screenContainer.querySelector('#hud-touch-controls')!,
+      touchDriftBtn: this.screenContainer.querySelector('#touch-drift-btn')!,
+      touchItemBtn: this.screenContainer.querySelector('#touch-item-btn')!,
+      touchTauntBtn: this.screenContainer.querySelector('#touch-taunt-btn')!,
+      touchGasBtn: this.screenContainer.querySelector('#touch-gas-btn')!,
+      autoAccelBtn: this.screenContainer.querySelector('#btn-auto-accel')!,
       minimapCanvas,
       minimapCtx: minimapCanvas.getContext('2d')!,
       centerStage: this.screenContainer.querySelector('#hud-center-stage')!,
@@ -438,22 +479,85 @@ export class UIManager {
       .querySelector('#btn-hud-pause')
       ?.addEventListener('click', () => this.callbacks.onTogglePause());
 
+    this.hudRefs.autoAccelBtn.addEventListener('click', () => {
+      this.callbacks.onToggleAutoAccel?.();
+    });
+
+    // Continuous multi-touch Analog Steering Pad (zero drop-outs on rapid S-curves!)
+    const steerPad = this.screenContainer.querySelector<HTMLElement>('#touch-steer-pad')!;
+    const steerThumb = this.screenContainer.querySelector<HTMLElement>('#touch-steer-thumb')!;
+    let steerPointerId: number | null = null;
+
+    const updateSteerFromEvent = (e: PointerEvent) => {
+      const rect = steerPad.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const half = Math.max(1, rect.width * 0.42);
+      const raw = (e.clientX - cx) / half; // -1 left .. +1 right
+      const clamped = Math.max(-1, Math.min(1, raw));
+      const deadzone = 0.08;
+      let shaped = 0;
+      if (Math.abs(clamped) > deadzone) {
+        const norm = (Math.abs(clamped) - deadzone) / (1 - deadzone);
+        // Smooth responsive curve: precise small adjustments + crisp full lock!
+        shaped = Math.sign(clamped) * Math.pow(norm, 0.85);
+      }
+      // Left = +1, Right = -1 in game steering axis
+      this.callbacks.onTouchSteer?.(-shaped);
+
+      const maxVisualOffset = rect.width * 0.31;
+      steerThumb.style.transform = `translate3d(${clamped * maxVisualOffset}px, 0, 0)`;
+      steerPad.classList.toggle('steer-left', shaped < -0.1);
+      steerPad.classList.toggle('steer-right', shaped > 0.1);
+    };
+
+    const releaseSteer = (e: PointerEvent) => {
+      if (steerPointerId === null || e.pointerId !== steerPointerId) return;
+      steerPointerId = null;
+      this.callbacks.onTouchSteer?.(0);
+      steerThumb.style.transform = 'translate3d(0, 0, 0)';
+      steerPad.classList.remove('active', 'steer-left', 'steer-right');
+    };
+
+    steerPad.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      if (steerPointerId !== null) return;
+      steerPointerId = e.pointerId;
+      steerPad.setPointerCapture(e.pointerId);
+      steerPad.classList.add('active');
+      updateSteerFromEvent(e);
+    });
+    steerPad.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== steerPointerId) return;
+      e.preventDefault();
+      updateSteerFromEvent(e);
+    });
+    steerPad.addEventListener('pointerup', releaseSteer);
+    steerPad.addEventListener('pointercancel', releaseSteer);
+    steerPad.addEventListener('lostpointercapture', releaseSteer);
+
+    // Independent multi-touch action buttons with dedicated pointer capture!
     this.screenContainer.querySelectorAll<HTMLButtonElement>('.touch-btn').forEach((btn) => {
       const code = btn.dataset.vkey!;
-      const down = (e: Event) => {
+      let activePid: number | null = null;
+
+      btn.addEventListener('pointerdown', (e) => {
         e.preventDefault();
+        if (activePid !== null) return;
+        activePid = e.pointerId;
+        btn.setPointerCapture(e.pointerId);
         btn.classList.add('active');
         this.callbacks.onVirtualKey?.(code, true);
-      };
-      const up = (e: Event) => {
-        e.preventDefault();
+      });
+
+      const release = (e: PointerEvent) => {
+        if (activePid === null || e.pointerId !== activePid) return;
+        activePid = null;
         btn.classList.remove('active');
         this.callbacks.onVirtualKey?.(code, false);
       };
-      btn.addEventListener('pointerdown', down);
-      btn.addEventListener('pointerup', up);
-      btn.addEventListener('pointercancel', up);
-      btn.addEventListener('pointerleave', up);
+      btn.addEventListener('pointerup', release);
+      btn.addEventListener('pointercancel', release);
+      btn.addEventListener('lostpointercapture', release);
     });
   }
 
@@ -590,18 +694,22 @@ export class UIManager {
     h.rankBadge.className = `hud-rank-badge ${rankClass}`;
     h.rankBadge.innerHTML = `${snap.rank}<span class="hud-rank-suffix">${suffix}</span>`;
 
-    // Drift charge bar visual feedback
+    // Drift charge bar visual feedback + touch drift button tier glow!
     const showDrift = snap.driftChargeProgress > 0.02;
     h.driftBar.classList.toggle('visible', showDrift);
     if (showDrift) {
       h.driftFill.style.width = `${Math.min(100, Math.round(snap.driftChargeProgress * 100))}%`;
       h.driftFill.className = `hud-drift-fill ${snap.driftLevel > 0 ? `tier-${snap.driftLevel}` : ''}`;
     }
+    h.touchDriftBtn.classList.toggle('tier-1', snap.driftLevel === 1);
+    h.touchDriftBtn.classList.toggle('tier-2', snap.driftLevel === 2);
+    h.touchDriftBtn.classList.toggle('tier-3', snap.driftLevel === 3);
 
-    // Taunt cooldown indicator pill
+    // Taunt cooldown indicator pill & touch button
     h.tauntPill.classList.toggle('cooling', !snap.tauntReady);
+    h.touchTauntBtn.classList.toggle('cooling', !snap.tauntReady);
 
-    // Item Roulette / Held Item box
+    // Item Roulette / Held Item box + live icon mirror inside Touch Item Button!
     const shownItem: ItemType | null = snap.isRouletteSpinning
       ? snap.rouletteItem
       : snap.currentItem;
@@ -610,11 +718,16 @@ export class UIManager {
       this.lastRenderedItemKey = itemKey;
       h.itemBox.classList.toggle('spinning', snap.isRouletteSpinning);
       h.itemBox.classList.toggle('ready', Boolean(snap.currentItem && !snap.isRouletteSpinning));
+      h.touchItemBtn.classList.toggle('has-item', Boolean(snap.currentItem && !snap.isRouletteSpinning));
+      h.touchItemBtn.classList.toggle('trailing', Boolean(snap.trailingItem));
 
       if (shownItem) {
-        h.itemBox.innerHTML = getItemSvg(shownItem);
+        const svg = getItemSvg(shownItem);
+        h.itemBox.innerHTML = svg;
+        h.touchItemBtn.innerHTML = svg;
       } else {
         h.itemBox.innerHTML = `<span class="hud-item-empty">?</span>`;
+        h.touchItemBtn.innerHTML = `<span class="touch-item-label">道具</span>`;
       }
 
       if (snap.currentItem && !snap.isRouletteSpinning) {
@@ -629,7 +742,7 @@ export class UIManager {
     }
 
     // Center stage banners (Countdown + Rocket Start meter / Boost Flash / Warning / Wrong Way)
-    const bannerKey = `${countdownText ?? ''}|${snap.boostFlashText ?? ''}|${snap.incomingWarning}|${snap.wrongWay}|${Math.round(snap.startBoostHeat * 40)}`;
+    const bannerKey = `${countdownText ?? ''}|${snap.boostFlashText ?? ''}|${snap.incomingWarning}|${snap.wrongWay}|${Math.round(snap.startBoostHeat * 40)}|${this.isTouchMode}`;
     if (bannerKey !== this.lastCenterBannerKey) {
       this.lastCenterBannerKey = bannerKey;
       let html = '';
@@ -639,8 +752,11 @@ export class UIManager {
         html += `<div class="countdown-num ${isGo ? 'go' : ''}">${countdownText}</div>`;
         if (!isGo) {
           const pct = Math.min(100, Math.round(snap.startBoostHeat * 100));
+          const tip = this.isTouchMode
+            ? '🚀 倒计时「2」时按住右下【漂移】触发火箭起步！'
+            : '🚀 在倒计时「2」时按住 W 触发火箭起步！';
           html += `
-            <div class="rocket-tip">🚀 在倒计时「2」时按住 W 触发火箭起步！</div>
+            <div class="rocket-tip">${tip}</div>
             <div class="rocket-meter">
               <div class="rocket-sweetzone"></div>
               <div class="rocket-meter-fill" style="width:${pct}%"></div>
@@ -654,7 +770,8 @@ export class UIManager {
       if (snap.incomingWarning === 'chimera') {
         html += `<div class="warning-banner">⚠️ 暴走奇美拉锁定第 1 名！即将爆破！</div>`;
       } else if (snap.incomingWarning === 'red_star') {
-        html += `<div class="warning-banner">⚠️ 追踪红星星来袭！长按 E 挂尾防御！</div>`;
+        const warnTip = this.isTouchMode ? '长按【道具】挂尾防御！' : '长按 E 挂尾防御！';
+        html += `<div class="warning-banner">⚠️ 追踪红星星来袭！${warnTip}</div>`;
       }
 
       if (snap.wrongWay) {

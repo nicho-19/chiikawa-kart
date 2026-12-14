@@ -131,6 +131,8 @@ export interface InputState {
   backward: boolean;
   left: boolean;
   right: boolean;
+  /** Optional continuous analog steer [-1 (right) .. +1 (left)] for smooth touch steering */
+  steerAxis?: number;
   drift: boolean;
   driftJustPressed: boolean;
   item: boolean;

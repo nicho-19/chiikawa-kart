@@ -96,12 +96,18 @@ export class PodiumScene {
       this.stageGroup.add(cap);
     }
 
-    // Shift podium slightly left so results leaderboard card fits gracefully on the right
+    // Shift podium slightly left on landscape, centered on portrait!
     this.stageGroup.position.set(-2.2, 0, 0);
     this.dynamicGroup.position.set(-2.2, 0, 0);
     this.scene.add(this.stageGroup);
     this.scene.add(this.dynamicGroup);
     this.scene.add(this.particles.group);
+  }
+
+  public setPortraitLayout(isPortrait: boolean): void {
+    const x = isPortrait ? 0 : -2.2;
+    this.stageGroup.position.set(x, 0, 0);
+    this.dynamicGroup.position.set(x, 0, 0);
   }
 
   public setTopThree(ids: [CharacterId, CharacterId, CharacterId]): void {
@@ -148,7 +154,7 @@ export class PodiumScene {
     this.dynamicGroup.add(champKart.root);
 
     // Initial burst of celebratory confetti
-    this.particles.emitConfetti(new THREE.Vector3(-2.2, 4.5, 0), 7, 45);
+    this.particles.emitConfetti(new THREE.Vector3(this.stageGroup.position.x, 4.5, 0), 7, 45);
   }
 
   private createCrown(): THREE.Group {
@@ -190,7 +196,7 @@ export class PodiumScene {
     this.confettiAcc += dt;
     if (this.confettiAcc > 0.12) {
       this.confettiAcc = 0;
-      this.particles.emitConfetti(new THREE.Vector3(-2.2, 4.2, 0.5), 7.5, 8);
+      this.particles.emitConfetti(new THREE.Vector3(this.stageGroup.position.x, 4.2, 0.5), 7.5, 8);
     }
     this.particles.update(dt);
   }

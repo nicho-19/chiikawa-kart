@@ -57,6 +57,11 @@ export class GameManager {
 
   // Input state tracking
   private keys = new Set<string>();
+  private touchSteerAxis = 0;
+  private isTouchMode =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
+  private autoAccel = this.isTouchMode;
   private prevDriftDown = false;
   private prevItemDown = false;
   private prevTauntDown = false;
@@ -120,10 +125,26 @@ export class GameManager {
       },
       onVirtualKey: (code, pressed) => {
         this.audio.unlock();
+        if (!this.isTouchMode) {
+          this.isTouchMode = true;
+          this.autoAccel = true;
+          this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
+        }
         if (pressed) this.keys.add(code);
         else this.keys.delete(code);
       },
+      onTouchSteer: (axis) => {
+        this.audio.unlock();
+        this.touchSteerAxis = axis;
+      },
+      onToggleAutoAccel: () => {
+        this.audio.playUiClick();
+        this.autoAccel = !this.autoAccel;
+        this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
+        return this.autoAccel;
+      },
     });
+    this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
 
     this.bindEvents();
     this.exposeDebugHook();
@@ -132,14 +153,26 @@ export class GameManager {
   }
 
   private bindEvents(): void {
-    window.addEventListener('resize', () => {
+    const handleViewportChange = () => {
       const w = window.innerWidth;
       const h = window.innerHeight;
       this.cameraCtrl.resize(w, h);
       this.renderer.resize(w, h);
+      this.applyResponsiveStageCamera();
+    };
+    window.addEventListener('resize', handleViewportChange);
+    window.addEventListener('orientationchange', () => {
+      window.setTimeout(handleViewportChange, 120);
     });
 
-    const unlockAudio = () => this.audio.unlock();
+    const unlockAudio = (e: PointerEvent) => {
+      this.audio.unlock();
+      if (e.pointerType === 'touch' && !this.isTouchMode) {
+        this.isTouchMode = true;
+        this.autoAccel = true;
+        this.ui.setTouchOptions(true, true);
+      }
+    };
     window.addEventListener('pointerdown', unlockAudio, { passive: true });
     window.addEventListener('keydown', (e) => {
       this.audio.unlock();
@@ -166,14 +199,52 @@ export class GameManager {
 
     window.addEventListener('blur', () => {
       this.keys.clear();
+      this.touchSteerAxis = 0;
       this.prevDriftDown = false;
       this.prevItemDown = false;
       this.prevTauntDown = false;
     });
   }
 
+  private applyResponsiveStageCamera(): void {
+    const portrait = window.innerWidth < window.innerHeight;
+    this.showcaseScene.setPortraitLayout(portrait);
+    this.podiumScene.setPortraitLayout(portrait);
+
+    if (this.state === 'SELECT_CHAR' || this.state === 'SELECT_TRACK') {
+      if (portrait) {
+        // Center character in the upper half of portrait viewport above the bottom drawer
+        this.cameraCtrl.setFixedView(
+          new THREE.Vector3(0, 3.0, 8.2),
+          new THREE.Vector3(0, -0.35, 0),
+          48
+        );
+      } else {
+        this.cameraCtrl.setFixedView(
+          new THREE.Vector3(0.45, 2.55, 6.6),
+          new THREE.Vector3(-0.75, 1.15, 0),
+          42
+        );
+      }
+    } else if (this.state === 'PODIUM') {
+      if (portrait) {
+        this.cameraCtrl.setFixedView(
+          new THREE.Vector3(0, 4.6, 13.8),
+          new THREE.Vector3(0, 0.2, 0),
+          50
+        );
+      } else {
+        this.cameraCtrl.setFixedView(
+          new THREE.Vector3(0.4, 4.1, 10.6),
+          new THREE.Vector3(-0.7, 2.2, 0),
+          44
+        );
+      }
+    }
+  }
+
   private readPlayerInput(): InputState {
-    const forward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
+    const manualForward = this.keys.has('KeyW') || this.keys.has('ArrowUp');
     const backward = this.keys.has('KeyS') || this.keys.has('ArrowDown');
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight');
@@ -186,6 +257,12 @@ export class GameManager {
       this.keys.has('ControlRight') ||
       this.keys.has('Enter');
     const tauntDown = this.keys.has('KeyC') || this.keys.has('KeyF');
+
+    // Touch Auto-Accel during racing (and allow holding Drift button during countdown to rev for Rocket Start!)
+    const forward =
+      this.state === 'COUNTDOWN'
+        ? manualForward || (this.isTouchMode && drift)
+        : manualForward || (this.autoAccel && !backward);
 
     const driftJustPressed = drift && !this.prevDriftDown;
     const itemJustPressed = item && !this.prevItemDown;
@@ -201,6 +278,7 @@ export class GameManager {
       backward,
       left,
       right,
+      steerAxis: this.touchSteerAxis,
       drift,
       driftJustPressed,
       item,
@@ -288,11 +366,7 @@ export class GameManager {
     this.showcaseScene.setCharacter(this.selectedChar);
     this.renderer.configurePost({ bloomStrength: 0.1, bloomThreshold: 1.25, exposure: 1.02 });
     this.renderer.setSceneAndCamera(this.showcaseScene.scene, this.cameraCtrl.camera);
-    this.cameraCtrl.setFixedView(
-      new THREE.Vector3(0.45, 2.55, 6.6),
-      new THREE.Vector3(-0.75, 1.15, 0),
-      42
-    );
+    this.applyResponsiveStageCamera();
     this.ui.setState('SELECT_CHAR', { selectedChar: this.selectedChar });
     this.audio.updateEngine(false, 0, false, 0, false, 0.016);
     this.audio.setBgmTheme('title');
@@ -322,6 +396,7 @@ export class GameManager {
     this.prevDriftDown = false;
     this.prevItemDown = false;
     this.prevTauntDown = false;
+    this.touchSteerAxis = 0;
 
     this.trackBuilder?.setStartLightStage(0);
     this.ui.setState('INTRO');
@@ -357,11 +432,7 @@ export class GameManager {
 
     this.renderer.configurePost({ bloomStrength: 0.1, bloomThreshold: 1.25, exposure: 1.02 });
     this.renderer.setSceneAndCamera(this.podiumScene.scene, this.cameraCtrl.camera);
-    this.cameraCtrl.setFixedView(
-      new THREE.Vector3(0.4, 4.1, 10.6),
-      new THREE.Vector3(-0.7, 2.2, 0),
-      44
-    );
+    this.applyResponsiveStageCamera();
 
     this.ui.setState('PODIUM', {
       results,
@@ -549,7 +620,8 @@ export class GameManager {
       this.stepTitleDemo(dt);
     } else if (this.state === 'SELECT_CHAR' || this.state === 'SELECT_TRACK') {
       this.showcaseScene.update(dt, this.elapsed);
-      this.renderer.updateShadowFocus(new THREE.Vector3(-2, 0, 0));
+      const sx = window.innerWidth < window.innerHeight ? 0 : -2;
+      this.renderer.updateShadowFocus(new THREE.Vector3(sx, 0, 0));
     } else if (this.state === 'INTRO') {
       this.stepIntro(dt);
     } else if (this.state === 'COUNTDOWN') {
@@ -560,7 +632,8 @@ export class GameManager {
       this.stepFinished(dt);
     } else if (this.state === 'PODIUM') {
       this.podiumScene.update(dt, this.elapsed);
-      this.renderer.updateShadowFocus(new THREE.Vector3(-2.2, 1.5, 0));
+      const px = window.innerWidth < window.innerHeight ? 0 : -2.2;
+      this.renderer.updateShadowFocus(new THREE.Vector3(px, 1.5, 0));
     }
 
     this.renderer.render();

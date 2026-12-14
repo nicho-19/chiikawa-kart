@@ -80,6 +80,10 @@ export class ShowcaseScene {
     this.setCharacter('chiikawa');
   }
 
+  public setPortraitLayout(isPortrait: boolean): void {
+    this.turntable.position.set(isPortrait ? 0 : -2.25, 0, 0);
+  }
+
   public setCharacter(id: CharacterId): void {
     const cfg = CHARACTERS[id];
     if (this.currentId === id && this.currentKart) {

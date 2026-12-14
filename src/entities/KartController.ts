@@ -384,8 +384,12 @@ export class KartController {
     const isStar = this.invincibleTimer > 0;
     const isBoosting = this.boostTimer > 0 || isStar;
 
-    // Steer input: +1 left (CCW in Y-up), -1 right (CW in Y-up)
-    const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    // Steer input: +1 left (CCW in Y-up), -1 right (CW in Y-up); supports smooth analog touch steering!
+    const digitalSteer = (input.left ? 1 : 0) - (input.right ? 1 : 0);
+    const steerInput =
+      input.steerAxis !== undefined && Math.abs(input.steerAxis) > 0.02
+        ? THREE.MathUtils.clamp(input.steerAxis, -1, 1)
+        : digitalSteer;
 
     // Trigger Cute Character Taunt (C / F) with playful proximity & airborne style bonus!
     if (!incapacitated && input.tauntJustPressed && this.tauntCooldown <= 0) {
@@ -447,7 +451,7 @@ export class KartController {
           this.wantDriftOnLand &&
           input.drift &&
           this.speed > phys.maxSpeed * 0.42 &&
-          steerInput !== 0 &&
+          Math.abs(steerInput) > 0.14 &&
           !incapacitated
         ) {
           this.driftDir = steerInput > 0 ? -1 : 1; // -1 left drift, +1 right drift
@@ -477,8 +481,8 @@ export class KartController {
       } else {
         // Charge drift faster when leaning into the corner!
         const leaningIntoTurn =
-          (this.driftDir === -1 && steerInput > 0) || (this.driftDir === 1 && steerInput < 0);
-        const chargeMult = leaningIntoTurn ? 1.38 : steerInput === 0 ? 1.0 : 0.72;
+          (this.driftDir === -1 && steerInput > 0.18) || (this.driftDir === 1 && steerInput < -0.18);
+        const chargeMult = leaningIntoTurn ? 1.38 : Math.abs(steerInput) < 0.15 ? 1.0 : 0.75;
         this.driftCharge += dt * phys.driftChargeRate * chargeMult;
 
         const prevLevel = this.driftLevel;
