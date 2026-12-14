@@ -1,0 +1,742 @@
+import { CHARACTERS, PLAYABLE_CHARACTER_IDS } from '../data/characters';
+import { TRACK_LIST } from '../data/tracks';
+import { TrackSpline } from '../track/TrackSpline';
+import {
+  CharacterId,
+  GameState,
+  ItemType,
+  KartHudSnapshot,
+  RaceResultEntry,
+  TrackConfig,
+  TrackId,
+} from '../types/game';
+import {
+  getItemSvg,
+  ICON_CROWN,
+  ICON_PAUSE,
+  ICON_VOLUME_OFF,
+  ICON_VOLUME_ON,
+  ITEM_LABELS,
+} from './Icons';
+
+export interface UICallbacks {
+  onStartFromTitle: () => void;
+  onSelectCharacter: (id: CharacterId) => void;
+  onConfirmCharacter: () => void;
+  onBackToTitle: () => void;
+  onSelectTrack: (id: TrackId) => void;
+  onStartRace: () => void;
+  onBackToCharSelect: () => void;
+  onTogglePause: () => void;
+  onRestartRace: () => void;
+  onQuitToTrackSelect: () => void;
+  onToggleMute: () => boolean;
+  onVirtualKey?: (code: string, pressed: boolean) => void;
+}
+
+export class UIManager {
+  private readonly root: HTMLElement;
+  private readonly speedLines: HTMLElement;
+  private readonly callbacks: UICallbacks;
+  private audioBtn!: HTMLButtonElement;
+  private screenContainer!: HTMLDivElement;
+
+  private selectedChar: CharacterId = 'chiikawa';
+  private selectedTrack: TrackId = 'sunflower_meadow';
+  private currentState: GameState = 'TITLE';
+
+  // Cached HUD DOM references for 60FPS zero-layout-thrash updates
+  private hudRefs: {
+    itemBox: HTMLElement;
+    itemMeta: HTMLElement;
+    itemName: HTMLElement;
+    itemHint: HTMLElement;
+    trailBadge: HTMLElement;
+    lapVal: HTMLElement;
+    timeVal: HTMLElement;
+    rankBadge: HTMLElement;
+    speedNum: HTMLElement;
+    driftBar: HTMLElement;
+    driftFill: HTMLElement;
+    tauntPill: HTMLElement;
+    minimapCanvas: HTMLCanvasElement;
+    minimapCtx: CanvasRenderingContext2D;
+    centerStage: HTMLElement;
+  } | null = null;
+
+  private lastRenderedItemKey = '';
+  private lastCountdownDisplay = '';
+  private lastCenterBannerKey = '';
+  private currentSpline: TrackSpline | null = null;
+
+  constructor(callbacks: UICallbacks) {
+    this.callbacks = callbacks;
+    this.root = document.getElementById('ui-root')!;
+    this.speedLines = document.getElementById('speed-lines-overlay')!;
+
+    this.root.innerHTML = '';
+
+    // Persistent top-right mute button
+    this.audioBtn = document.createElement('button');
+    this.audioBtn.className = 'global-audio-btn';
+    this.audioBtn.title = '切换音效/BGM';
+    this.audioBtn.innerHTML = ICON_VOLUME_ON;
+    this.audioBtn.addEventListener('click', () => {
+      const muted = this.callbacks.onToggleMute();
+      this.audioBtn.innerHTML = muted ? ICON_VOLUME_OFF : ICON_VOLUME_ON;
+      this.audioBtn.classList.toggle('muted', muted);
+    });
+    this.root.appendChild(this.audioBtn);
+
+    this.screenContainer = document.createElement('div');
+    this.root.appendChild(this.screenContainer);
+  }
+
+  public setTrackSpline(spline: TrackSpline): void {
+    this.currentSpline = spline;
+  }
+
+  public setState(
+    state: GameState,
+    extra?: {
+      selectedChar?: CharacterId;
+      selectedTrack?: TrackId;
+      results?: RaceResultEntry[];
+      playerRank?: number;
+      trackConfig?: TrackConfig;
+    }
+  ): void {
+    this.currentState = state;
+    if (extra?.selectedChar) this.selectedChar = extra.selectedChar;
+    if (extra?.selectedTrack) this.selectedTrack = extra.selectedTrack;
+
+    this.speedLines.classList.remove('active');
+    this.hudRefs = null;
+    this.lastRenderedItemKey = '';
+    this.lastCountdownDisplay = '';
+    this.lastCenterBannerKey = '';
+
+    if (state === 'TITLE') {
+      this.renderTitleScreen();
+    } else if (state === 'SELECT_CHAR') {
+      this.renderCharSelectScreen();
+    } else if (state === 'SELECT_TRACK') {
+      this.renderTrackSelectScreen();
+    } else if (state === 'INTRO' || state === 'COUNTDOWN' || state === 'RACING') {
+      this.renderRacingHud();
+    } else if (state === 'PAUSED') {
+      this.renderRacingHud();
+      this.renderPauseOverlay();
+    } else if (state === 'FINISHED') {
+      this.renderFinishBanner(extra?.playerRank ?? 1);
+    } else if (state === 'PODIUM') {
+      this.renderPodiumResults(extra?.results ?? [], extra?.trackConfig);
+    }
+  }
+
+  private renderTitleScreen(): void {
+    this.screenContainer.innerHTML = `
+      <div class="title-screen">
+        <div class="title-logo-wrap">
+          <div class="title-badge">CHIIKAWA GRAND PRIX · 3D KART RACING</div>
+          <h1 class="title-main">Chiikawa Kart</h1>
+          <p class="title-sub">吉伊卡哇大冒险赛车</p>
+        </div>
+
+        <div class="title-actions">
+          <button class="candy-btn pink title-cta" id="btn-start-adventure">
+            开始冒险竞速 ▶
+          </button>
+          <div class="title-feature-pills">
+            <span class="feature-pill">🐻 7 大吉伊卡哇图鉴主角</span>
+            <span class="feature-pill">💬 C/F 专属嘲讽气泡互动</span>
+            <span class="feature-pill">🗺️ 2000m+ 超长双立体赛道</span>
+            <span class="feature-pill">✨ 绘本柔和无光污染画质</span>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.screenContainer
+      .querySelector('#btn-start-adventure')
+      ?.addEventListener('click', () => this.callbacks.onStartFromTitle());
+  }
+
+  private renderCharSelectScreen(): void {
+    const cfg = CHARACTERS[this.selectedChar];
+    const cardsHtml = PLAYABLE_CHARACTER_IDS.map((id) => {
+      const c = CHARACTERS[id];
+      const active = id === this.selectedChar ? 'selected' : '';
+      return `
+        <button class="char-card ${active}" data-char="${id}" style="--char-color:${c.uiColor}">
+          <div class="char-swatch">
+            <span class="char-dot" style="background:${c.uiColor}"></span>
+            <span class="char-name">${c.name}</span>
+            <span class="char-jp">${c.jpName}</span>
+          </div>
+          <div class="char-role">${c.title}</div>
+        </button>
+      `;
+    }).join('');
+
+    const statBar = (label: string, val: number, color: string) => `
+      <div class="stat-row">
+        <span>${label}</span>
+        <div class="stat-bar-bg">
+          <div class="stat-bar-fill" style="width:${val * 10}%; background:${color}"></div>
+        </div>
+        <span>${val}</span>
+      </div>
+    `;
+
+    this.screenContainer.innerHTML = `
+      <div class="select-char-screen">
+        <div class="select-panel">
+          <div class="panel-header">
+            <h2 class="panel-title">选择萌系车手（7 位图鉴主角）</h2>
+            <span class="panel-step">STEP 1 / 2</span>
+          </div>
+
+          <div class="char-grid">${cardsHtml}</div>
+
+          <p class="char-desc">
+            ${cfg.description}<br/>
+            <span class="char-taunt-preview">💬 嘲讽台词：「${cfg.tauntText}」</span>
+          </p>
+
+          <div class="stats-box">
+            ${statBar('极速', cfg.stats.speed, 'linear-gradient(90deg, #ff7eb3, #ff5088)')}
+            ${statBar('加速', cfg.stats.acceleration, 'linear-gradient(90deg, #ffd447, #ff9924)')}
+            ${statBar('操控', cfg.stats.handling, 'linear-gradient(90deg, #5be3ff, #369eff)')}
+            ${statBar('漂移', cfg.stats.drift, 'linear-gradient(90deg, #b88cff, #8c52ff)')}
+          </div>
+
+          <div class="panel-footer">
+            <button class="candy-btn cream" id="btn-back-title">← 返回标题</button>
+            <button class="candy-btn pink" id="btn-next-track">选择赛道 →</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.screenContainer.querySelectorAll<HTMLButtonElement>('.char-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.char as CharacterId;
+        this.selectedChar = id;
+        this.callbacks.onSelectCharacter(id);
+        this.renderCharSelectScreen();
+      });
+    });
+
+    this.screenContainer
+      .querySelector('#btn-back-title')
+      ?.addEventListener('click', () => this.callbacks.onBackToTitle());
+    this.screenContainer
+      .querySelector('#btn-next-track')
+      ?.addEventListener('click', () => this.callbacks.onConfirmCharacter());
+  }
+
+  private renderTrackSelectScreen(): void {
+    const cardsHtml = TRACK_LIST.map((t) => {
+      const sel = t.id === this.selectedTrack ? 'selected' : '';
+      const bg = `linear-gradient(135deg, ${t.previewColors[0]}, ${t.previewColors[1]} 55%, ${t.previewColors[2]})`;
+      return `
+        <button class="track-card ${sel}" data-track="${t.id}">
+          <div class="track-preview-banner" style="background:${bg}">
+            <canvas class="track-preview-canvas" width="240" height="155" data-preview-track="${t.id}"></canvas>
+            <span class="track-diff-badge">${t.difficulty}</span>
+            <span class="track-len-badge">🏁 ${t.lengthLabel}</span>
+          </div>
+          <div class="track-card-body">
+            <h3 class="track-card-title">${t.name}</h3>
+            <p class="track-card-sub">${t.subtitle}</p>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    this.screenContainer.innerHTML = `
+      <div class="select-track-screen">
+        <div class="track-modal">
+          <div class="panel-header">
+            <h2 class="panel-title">选择冒险赛道（3 圈制）</h2>
+            <span class="panel-step">STEP 2 / 2 · ${CHARACTERS[this.selectedChar].name}</span>
+          </div>
+
+          <div class="track-cards">${cardsHtml}</div>
+
+          <div class="panel-footer">
+            <button class="candy-btn cream" id="btn-back-char">← 重选角色</button>
+            <button class="candy-btn gold" id="btn-launch-race">🏁 立刻发车！</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    // Draw crisp spline minimap silhouettes inside each track card
+    for (const track of TRACK_LIST) {
+      const canvas = this.screenContainer.querySelector<HTMLCanvasElement>(
+        `canvas[data-preview-track="${track.id}"]`
+      );
+      if (canvas) {
+        this.drawTrackPreviewSilhouette(canvas, new TrackSpline(track, 160));
+      }
+    }
+
+    this.screenContainer.querySelectorAll<HTMLButtonElement>('.track-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.track as TrackId;
+        this.selectedTrack = id;
+        this.callbacks.onSelectTrack(id);
+        this.renderTrackSelectScreen();
+      });
+    });
+
+    this.screenContainer
+      .querySelector('#btn-back-char')
+      ?.addEventListener('click', () => this.callbacks.onBackToCharSelect());
+    this.screenContainer
+      .querySelector('#btn-launch-race')
+      ?.addEventListener('click', () => this.callbacks.onStartRace());
+  }
+
+  private drawTrackPreviewSilhouette(canvas: HTMLCanvasElement, spline: TrackSpline): void {
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const { minX, maxX, minZ, maxZ } = spline.bounds;
+    const pad = 20;
+    const spanX = Math.max(1, maxX - minX);
+    const spanZ = Math.max(1, maxZ - minZ);
+    const scale = Math.min((canvas.width - pad * 2) / spanX, (canvas.height - pad * 2) / spanZ);
+    const ox = (canvas.width - spanX * scale) * 0.5;
+    const oz = (canvas.height - spanZ * scale) * 0.5;
+
+    const mapPt = (p: { x: number; z: number }) => ({
+      x: ox + (p.x - minX) * scale,
+      y: oz + (p.z - minZ) * scale,
+    });
+
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Outer white border
+    ctx.beginPath();
+    spline.minimapPoints.forEach((pt, idx) => {
+      const m = mapPt(pt);
+      if (idx === 0) ctx.moveTo(m.x, m.y);
+      else ctx.lineTo(m.x, m.y);
+    });
+    ctx.closePath();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.lineWidth = 13;
+    ctx.stroke();
+
+    // Inner track stroke
+    ctx.strokeStyle = spline.config.theme === 'night_rainbow' ? '#5848C4' : '#53607A';
+    ctx.lineWidth = 7;
+    ctx.stroke();
+
+    // Start marker
+    const sp = mapPt(spline.minimapPoints[0]);
+    ctx.fillStyle = '#FFE047';
+    ctx.beginPath();
+    ctx.arc(sp.x, sp.y, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  private renderRacingHud(): void {
+    this.screenContainer.innerHTML = `
+      <div class="hud-root">
+        <div class="hud-item-wrap">
+          <div class="hud-item-box" id="hud-item-box">
+            <span class="hud-item-empty">?</span>
+          </div>
+          <div class="hud-item-meta" id="hud-item-meta" style="display:none">
+            <div class="hud-item-name" id="hud-item-name"></div>
+            <div class="hud-item-hint" id="hud-item-hint"></div>
+            <div class="hud-trail-badge" id="hud-trail-badge" style="display:none">🛡 车尾挂载防御中</div>
+          </div>
+        </div>
+
+        <div class="hud-top-right">
+          <div class="hud-pill">
+            <span class="hud-pill-label">LAP</span>
+            <span class="hud-pill-val" id="hud-lap-val">1/3</span>
+          </div>
+          <div class="hud-pill">
+            <span class="hud-pill-label">TIME</span>
+            <span class="hud-pill-val" id="hud-time-val">00:00.0</span>
+          </div>
+          <button class="hud-pause-btn" id="btn-hud-pause" title="暂停 (Esc)">${ICON_PAUSE}</button>
+        </div>
+
+        <div class="hud-center-stage" id="hud-center-stage"></div>
+
+        <div class="hud-minimap-card">
+          <canvas class="hud-minimap-canvas" id="hud-minimap" width="150" height="150"></canvas>
+        </div>
+
+        <div class="hud-controls-bar">
+          <span><span class="keycap">WASD</span>驾驶</span>
+          <span><span class="keycap">Space/Shift</span>小跳·三段漂移·特技</span>
+          <span><span class="keycap">E/J</span>道具(长按挂尾防)</span>
+          <span class="taunt-pill-hud" id="hud-taunt-pill"><span class="keycap">C/F</span>💬 嘲讽挑衅</span>
+        </div>
+
+        <div class="hud-bottom-right">
+          <div class="hud-drift-bar" id="hud-drift-bar">
+            <div class="hud-drift-fill" id="hud-drift-fill" style="width:0%"></div>
+          </div>
+          <div class="hud-rank-speed">
+            <div class="hud-rank-badge" id="hud-rank-badge">1<span class="hud-rank-suffix">st</span></div>
+            <div class="hud-speed-pill">
+              <div class="hud-speed-num" id="hud-speed-num">0</div>
+              <div class="hud-speed-unit">KM/H</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="touch-controls">
+          <div class="touch-cluster">
+            <button class="touch-btn" data-vkey="KeyA">◀</button>
+            <button class="touch-btn" data-vkey="KeyD">▶</button>
+          </div>
+          <div class="touch-cluster">
+            <button class="touch-btn" data-vkey="KeyC">💬</button>
+            <button class="touch-btn item" data-vkey="KeyE">道具</button>
+            <button class="touch-btn drift" data-vkey="Space">漂移</button>
+            <button class="touch-btn gas" data-vkey="KeyW">加速</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const minimapCanvas = this.screenContainer.querySelector<HTMLCanvasElement>('#hud-minimap')!;
+    this.hudRefs = {
+      itemBox: this.screenContainer.querySelector('#hud-item-box')!,
+      itemMeta: this.screenContainer.querySelector('#hud-item-meta')!,
+      itemName: this.screenContainer.querySelector('#hud-item-name')!,
+      itemHint: this.screenContainer.querySelector('#hud-item-hint')!,
+      trailBadge: this.screenContainer.querySelector('#hud-trail-badge')!,
+      lapVal: this.screenContainer.querySelector('#hud-lap-val')!,
+      timeVal: this.screenContainer.querySelector('#hud-time-val')!,
+      rankBadge: this.screenContainer.querySelector('#hud-rank-badge')!,
+      speedNum: this.screenContainer.querySelector('#hud-speed-num')!,
+      driftBar: this.screenContainer.querySelector('#hud-drift-bar')!,
+      driftFill: this.screenContainer.querySelector('#hud-drift-fill')!,
+      tauntPill: this.screenContainer.querySelector('#hud-taunt-pill')!,
+      minimapCanvas,
+      minimapCtx: minimapCanvas.getContext('2d')!,
+      centerStage: this.screenContainer.querySelector('#hud-center-stage')!,
+    };
+
+    this.screenContainer
+      .querySelector('#btn-hud-pause')
+      ?.addEventListener('click', () => this.callbacks.onTogglePause());
+
+    this.screenContainer.querySelectorAll<HTMLButtonElement>('.touch-btn').forEach((btn) => {
+      const code = btn.dataset.vkey!;
+      const down = (e: Event) => {
+        e.preventDefault();
+        btn.classList.add('active');
+        this.callbacks.onVirtualKey?.(code, true);
+      };
+      const up = (e: Event) => {
+        e.preventDefault();
+        btn.classList.remove('active');
+        this.callbacks.onVirtualKey?.(code, false);
+      };
+      btn.addEventListener('pointerdown', down);
+      btn.addEventListener('pointerup', up);
+      btn.addEventListener('pointercancel', up);
+      btn.addEventListener('pointerleave', up);
+    });
+  }
+
+  private renderPauseOverlay(): void {
+    const overlay = document.createElement('div');
+    overlay.className = 'pause-overlay';
+    overlay.innerHTML = `
+      <div class="pause-card">
+        <h2>游戏暂停</h2>
+        <div class="pause-btns">
+          <button class="candy-btn pink" id="btn-resume">继续竞速 ▶</button>
+          <button class="candy-btn sky" id="btn-restart">重新开始本局</button>
+          <button class="candy-btn cream" id="btn-quit-tracks">更换赛道 / 角色</button>
+        </div>
+      </div>
+    `;
+    overlay.querySelector('#btn-resume')?.addEventListener('click', () => this.callbacks.onTogglePause());
+    overlay.querySelector('#btn-restart')?.addEventListener('click', () => this.callbacks.onRestartRace());
+    overlay
+      .querySelector('#btn-quit-tracks')
+      ?.addEventListener('click', () => this.callbacks.onQuitToTrackSelect());
+    this.screenContainer.appendChild(overlay);
+  }
+
+  private renderFinishBanner(rank: number): void {
+    const suffix = this.ordinal(rank);
+    const cheer = rank === 1 ? '冠军诞生！太棒啦！' : rank <= 3 ? '登上领奖台啦！' : '完赛辛苦啦！';
+    this.screenContainer.innerHTML = `
+      <div class="finish-overlay-banner">
+        <div class="finish-big">FINISH!</div>
+        <div class="finish-sub">第 ${rank}${suffix} 名 · ${cheer}</div>
+      </div>
+    `;
+  }
+
+  private renderPodiumResults(results: RaceResultEntry[], track?: TrackConfig): void {
+    const playerEntry = results.find((r) => r.isPlayer);
+    const rowsHtml = results
+      .map((r) => {
+        const crown = r.rank === 1 ? ICON_CROWN : '';
+        return `
+          <div class="result-row ${r.isPlayer ? 'is-player' : ''}">
+            <div class="result-rank">#${r.rank}</div>
+            <div class="result-name">
+              <span class="char-dot" style="background:${r.uiColor}"></span>
+              <span>${r.name}${r.isPlayer ? ' (你)' : ''}</span>
+              ${crown}
+            </div>
+            <div class="result-time">${r.finished ? this.formatTime(r.totalTime) : '竞速中'}</div>
+          </div>
+        `;
+      })
+      .join('');
+
+    const bestLapStr =
+      playerEntry && Number.isFinite(playerEntry.bestLapTime)
+        ? this.formatTime(playerEntry.bestLapTime)
+        : '--:--.-';
+
+    const titleText =
+      playerEntry?.rank === 1
+        ? '🏆 冠军大奖杯！'
+        : (playerEntry?.rank ?? 6) <= 3
+          ? '🎉 闪耀登台！'
+          : '🌟 冒险完赛！';
+
+    this.screenContainer.innerHTML = `
+      <div class="podium-banner-top">
+        <h2>${titleText}</h2>
+        <p>${track?.name ?? '吉伊卡哇大奖赛'} · 3 圈完整结算</p>
+      </div>
+
+      <div class="podium-screen">
+        <div class="results-panel">
+          <div class="panel-header">
+            <h2 class="panel-title">比赛成绩榜</h2>
+            <span class="panel-step">你的名次：第 ${playerEntry?.rank ?? 1} 名</span>
+          </div>
+
+          <div class="results-list">${rowsHtml}</div>
+
+          <div class="best-lap-pill">
+            <span>⏱ 你的最快单圈</span>
+            <span>${bestLapStr}</span>
+          </div>
+
+          <div class="results-actions">
+            <button class="candy-btn pink" id="btn-play-again">再来一局</button>
+            <button class="candy-btn sky" id="btn-change-track">更换赛道</button>
+            <button class="candy-btn cream" id="btn-change-char">重选角色</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    this.screenContainer
+      .querySelector('#btn-play-again')
+      ?.addEventListener('click', () => this.callbacks.onRestartRace());
+    this.screenContainer
+      .querySelector('#btn-change-track')
+      ?.addEventListener('click', () => this.callbacks.onQuitToTrackSelect());
+    this.screenContainer
+      .querySelector('#btn-change-char')
+      ?.addEventListener('click', () => this.callbacks.onBackToCharSelect());
+  }
+
+  public updateHud(
+    snap: KartHudSnapshot,
+    countdownText: string | null,
+    isSpeedBoostVisual: boolean
+  ): void {
+    this.speedLines.classList.toggle('active', isSpeedBoostVisual && this.currentState === 'RACING');
+    if (!this.hudRefs) return;
+
+    const h = this.hudRefs;
+
+    // Lap & Time
+    h.lapVal.textContent = `${snap.lap}/${snap.totalLaps}`;
+    h.timeVal.textContent = this.formatTime(snap.raceTime);
+
+    // Speed
+    h.speedNum.textContent = String(Math.max(0, Math.round(snap.speedKmh)));
+
+    // Rank badge
+    const suffix = this.ordinal(snap.rank);
+    const rankClass =
+      snap.rank === 1
+        ? ''
+        : snap.rank === 2
+          ? 'rank-2'
+          : snap.rank === 3
+            ? 'rank-3'
+            : 'rank-other';
+    h.rankBadge.className = `hud-rank-badge ${rankClass}`;
+    h.rankBadge.innerHTML = `${snap.rank}<span class="hud-rank-suffix">${suffix}</span>`;
+
+    // Drift charge bar visual feedback
+    const showDrift = snap.driftChargeProgress > 0.02;
+    h.driftBar.classList.toggle('visible', showDrift);
+    if (showDrift) {
+      h.driftFill.style.width = `${Math.min(100, Math.round(snap.driftChargeProgress * 100))}%`;
+      h.driftFill.className = `hud-drift-fill ${snap.driftLevel > 0 ? `tier-${snap.driftLevel}` : ''}`;
+    }
+
+    // Taunt cooldown indicator pill
+    h.tauntPill.classList.toggle('cooling', !snap.tauntReady);
+
+    // Item Roulette / Held Item box
+    const shownItem: ItemType | null = snap.isRouletteSpinning
+      ? snap.rouletteItem
+      : snap.currentItem;
+    const itemKey = `${shownItem ?? 'none'}|${snap.isRouletteSpinning}|${snap.trailingItem ?? 'none'}`;
+    if (itemKey !== this.lastRenderedItemKey) {
+      this.lastRenderedItemKey = itemKey;
+      h.itemBox.classList.toggle('spinning', snap.isRouletteSpinning);
+      h.itemBox.classList.toggle('ready', Boolean(snap.currentItem && !snap.isRouletteSpinning));
+
+      if (shownItem) {
+        h.itemBox.innerHTML = getItemSvg(shownItem);
+      } else {
+        h.itemBox.innerHTML = `<span class="hud-item-empty">?</span>`;
+      }
+
+      if (snap.currentItem && !snap.isRouletteSpinning) {
+        const info = ITEM_LABELS[snap.currentItem];
+        h.itemMeta.style.display = 'block';
+        h.itemName.textContent = info.name;
+        h.itemHint.textContent = info.hint;
+        h.trailBadge.style.display = snap.trailingItem ? 'inline-block' : 'none';
+      } else {
+        h.itemMeta.style.display = 'none';
+      }
+    }
+
+    // Center stage banners (Countdown + Rocket Start meter / Boost Flash / Warning / Wrong Way)
+    const bannerKey = `${countdownText ?? ''}|${snap.boostFlashText ?? ''}|${snap.incomingWarning}|${snap.wrongWay}|${Math.round(snap.startBoostHeat * 40)}`;
+    if (bannerKey !== this.lastCenterBannerKey) {
+      this.lastCenterBannerKey = bannerKey;
+      let html = '';
+
+      if (countdownText) {
+        const isGo = countdownText === 'GO!';
+        html += `<div class="countdown-num ${isGo ? 'go' : ''}">${countdownText}</div>`;
+        if (!isGo) {
+          const pct = Math.min(100, Math.round(snap.startBoostHeat * 100));
+          html += `
+            <div class="rocket-tip">🚀 在倒计时「2」时按住 W 触发火箭起步！</div>
+            <div class="rocket-meter">
+              <div class="rocket-sweetzone"></div>
+              <div class="rocket-meter-fill" style="width:${pct}%"></div>
+            </div>
+          `;
+        }
+      } else if (snap.boostFlashText) {
+        html += `<div class="boost-flash-banner">${snap.boostFlashText}</div>`;
+      }
+
+      if (snap.incomingWarning === 'chimera') {
+        html += `<div class="warning-banner">⚠️ 暴走奇美拉锁定第 1 名！即将爆破！</div>`;
+      } else if (snap.incomingWarning === 'red_star') {
+        html += `<div class="warning-banner">⚠️ 追踪红星星来袭！长按 E 挂尾防御！</div>`;
+      }
+
+      if (snap.wrongWay) {
+        html += `<div class="wrongway-banner">↺ 逆行！请调头前进</div>`;
+      }
+
+      h.centerStage.innerHTML = html;
+    }
+
+    // Minimap update
+    this.drawLiveMinimap(h.minimapCanvas, h.minimapCtx, snap.minimapRacers);
+  }
+
+  private drawLiveMinimap(
+    canvas: HTMLCanvasElement,
+    ctx: CanvasRenderingContext2D,
+    racers: KartHudSnapshot['minimapRacers']
+  ): void {
+    if (!this.currentSpline) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    const { minX, maxX, minZ, maxZ } = this.currentSpline.bounds;
+    const pad = 14;
+    const spanX = Math.max(1, maxX - minX);
+    const spanZ = Math.max(1, maxZ - minZ);
+    const scale = Math.min((canvas.width - pad * 2) / spanX, (canvas.height - pad * 2) / spanZ);
+    const ox = (canvas.width - spanX * scale) * 0.5;
+    const oz = (canvas.height - spanZ * scale) * 0.5;
+
+    const toPx = (x: number, z: number) => ({
+      x: ox + (x - minX) * scale,
+      y: oz + (z - minZ) * scale,
+    });
+
+    // Track outline
+    ctx.beginPath();
+    this.currentSpline.minimapPoints.forEach((p, idx) => {
+      const m = toPx(p.x, p.z);
+      if (idx === 0) ctx.moveTo(m.x, m.y);
+      else ctx.lineTo(m.x, m.y);
+    });
+    ctx.closePath();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.82)';
+    ctx.lineWidth = 7.5;
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(62, 74, 128, 0.9)';
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    // Start finish dot
+    const startPt = toPx(this.currentSpline.minimapPoints[0].x, this.currentSpline.minimapPoints[0].z);
+    ctx.fillStyle = '#FFE047';
+    ctx.fillRect(startPt.x - 4, startPt.y - 2, 8, 4);
+
+    // Draw AI dots first, then player dot on top!
+    const sorted = [...racers].sort((a, b) => (a.isPlayer ? 1 : b.isPlayer ? -1 : 0));
+    for (const r of sorted) {
+      const p = toPx(r.x, r.z);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r.isPlayer ? 6.2 : 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = r.color;
+      ctx.fill();
+      ctx.lineWidth = r.isPlayer ? 2.5 : 1.5;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+    }
+  }
+
+  private formatTime(sec: number): string {
+    const clamped = Math.max(0, sec);
+    const mins = Math.floor(clamped / 60);
+    const secs = Math.floor(clamped % 60);
+    const tenths = Math.floor((clamped * 10) % 10);
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
+  }
+
+  private ordinal(rank: number): string {
+    if (rank === 1) return 'st';
+    if (rank === 2) return 'nd';
+    if (rank === 3) return 'rd';
+    return 'th';
+  }
+}
