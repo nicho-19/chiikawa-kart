@@ -62,6 +62,7 @@ export class GameManager {
     typeof window !== 'undefined' &&
     (window.matchMedia?.('(pointer: coarse)').matches || 'ontouchstart' in window);
   private autoAccel = this.isTouchMode;
+  private steerSensitivity = this.loadSavedSensitivity();
   private prevDriftDown = false;
   private prevItemDown = false;
   private prevTauntDown = false;
@@ -143,8 +144,17 @@ export class GameManager {
         this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
         return this.autoAccel;
       },
+      onChangeSensitivity: (value) => {
+        const clamped = Math.round(THREE.MathUtils.clamp(value, 0.5, 1.8) * 10) / 10;
+        this.steerSensitivity = clamped;
+        this.saveSensitivity(clamped);
+        if (this.playerKart) {
+          this.playerKart.steerSensitivity = clamped;
+        }
+      },
     });
     this.ui.setTouchOptions(this.isTouchMode, this.autoAccel);
+    this.ui.setSensitivity(this.steerSensitivity);
 
     this.bindEvents();
     this.exposeDebugHook();
@@ -328,6 +338,9 @@ export class GameManager {
     });
 
     this.playerKart = isTitleDemo ? null : this.karts.find((k) => k.isPlayer) ?? null;
+    if (this.playerKart) {
+      this.playerKart.steerSensitivity = this.steerSensitivity;
+    }
     this.ai.initForKarts(this.karts);
 
     // If title demo, scatter karts slightly forward and give cruise speed right away!
@@ -928,6 +941,28 @@ export class GameManager {
 
     if (this.stateTimer >= 3.4) {
       this.enterPodium();
+    }
+  }
+
+  private loadSavedSensitivity(): number {
+    try {
+      const raw = window.localStorage.getItem('chiikawa_kart_sensitivity');
+      if (!raw) return 1.0;
+      const parsed = Number.parseFloat(raw);
+      if (Number.isFinite(parsed)) {
+        return Math.round(THREE.MathUtils.clamp(parsed, 0.5, 1.8) * 10) / 10;
+      }
+    } catch {
+      // Ignore storage access errors in private browsing
+    }
+    return 1.0;
+  }
+
+  private saveSensitivity(value: number): void {
+    try {
+      window.localStorage.setItem('chiikawa_kart_sensitivity', value.toFixed(1));
+    } catch {
+      // Ignore storage errors
     }
   }
 

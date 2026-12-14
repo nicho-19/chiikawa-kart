@@ -36,6 +36,7 @@ export class KartController {
   public speed = 0;
   public verticalVelocity = 0;
   public isGrounded = true;
+  public steerSensitivity = 1.0;
 
   // Track projection & lap tracking
   public splineIndex = 0;
@@ -502,13 +503,15 @@ export class KartController {
     const reverseSign = this.speed < -0.5 ? -1 : 1;
 
     if (!incapacitated) {
+      const sens = THREE.MathUtils.clamp(this.steerSensitivity, 0.5, 1.8);
       if (this.driftDir !== 0) {
         // Mario Kart drift steering: baseline turn in drift direction, widened or tightened smoothly by steerInput
         const baseDriftTurn = -this.driftDir * phys.turnSpeed * 0.72 * phys.driftTurnBonus;
-        const modTurn = steerInput * phys.turnSpeed * 0.58 * phys.driftTurnBonus;
+        const driftSens = THREE.MathUtils.lerp(1.0, sens, 0.85);
+        const modTurn = steerInput * phys.turnSpeed * 0.58 * phys.driftTurnBonus * driftSens;
         this.heading += (baseDriftTurn + modTurn) * speedFactor * dt;
       } else {
-        this.heading += steerInput * phys.turnSpeed * speedFactor * reverseSign * dt;
+        this.heading += steerInput * phys.turnSpeed * sens * speedFactor * reverseSign * dt;
       }
     }
 

@@ -14,6 +14,7 @@ import {
   getItemSvg,
   ICON_CROWN,
   ICON_PAUSE,
+  ICON_SETTINGS,
   ICON_VOLUME_OFF,
   ICON_VOLUME_ON,
   ITEM_LABELS,
@@ -34,6 +35,7 @@ export interface UICallbacks {
   onVirtualKey?: (code: string, pressed: boolean) => void;
   onTouchSteer?: (axis: number) => void;
   onToggleAutoAccel?: () => boolean;
+  onChangeSensitivity?: (value: number) => void;
 }
 
 export class UIManager {
@@ -41,6 +43,8 @@ export class UIManager {
   private readonly speedLines: HTMLElement;
   private readonly callbacks: UICallbacks;
   private audioBtn!: HTMLButtonElement;
+  private settingsBtn!: HTMLButtonElement;
+  private settingsModal: HTMLDivElement | null = null;
   private screenContainer!: HTMLDivElement;
 
   private selectedChar: CharacterId = 'chiikawa';
@@ -48,6 +52,7 @@ export class UIManager {
   private currentState: GameState = 'TITLE';
   private isTouchMode = false;
   private autoAccel = false;
+  private sensitivity = 1.0;
 
   // Cached HUD DOM references for 60FPS zero-layout-thrash updates
   private hudRefs: {
@@ -98,12 +103,24 @@ export class UIManager {
     });
     this.root.appendChild(this.audioBtn);
 
+    // Quick steering sensitivity settings button (shown on menu screens; during racing use Pause menu!)
+    this.settingsBtn = document.createElement('button');
+    this.settingsBtn.className = 'global-settings-btn';
+    this.settingsBtn.title = '转向灵敏度与操控设置';
+    this.settingsBtn.innerHTML = ICON_SETTINGS;
+    this.settingsBtn.addEventListener('click', () => this.openStandaloneSettingsModal());
+    this.root.appendChild(this.settingsBtn);
+
     this.screenContainer = document.createElement('div');
     this.root.appendChild(this.screenContainer);
   }
 
   public setTrackSpline(spline: TrackSpline): void {
     this.currentSpline = spline;
+  }
+
+  public setSensitivity(value: number): void {
+    this.sensitivity = value;
   }
 
   public setTouchOptions(isTouchMode: boolean, autoAccel: boolean): void {
@@ -137,6 +154,11 @@ export class UIManager {
     this.lastRenderedItemKey = '';
     this.lastCountdownDisplay = '';
     this.lastCenterBannerKey = '';
+    this.closeStandaloneSettingsModal();
+
+    const showQuickSettings =
+      state === 'TITLE' || state === 'SELECT_CHAR' || state === 'SELECT_TRACK' || state === 'PODIUM';
+    this.settingsBtn.style.display = showQuickSettings ? 'flex' : 'none';
 
     if (state === 'TITLE') {
       this.renderTitleScreen();
@@ -498,8 +520,9 @@ export class UIManager {
       let shaped = 0;
       if (Math.abs(clamped) > deadzone) {
         const norm = (Math.abs(clamped) - deadzone) / (1 - deadzone);
-        // Smooth responsive curve: precise small adjustments + crisp full lock!
-        shaped = Math.sign(clamped) * Math.pow(norm, 0.85);
+        // Adapt touch curve smoothly to user sensitivity: softer center at low sens, snappy response at high sens!
+        const exponent = Math.max(0.55, Math.min(1.5, 1.08 - (this.sensitivity - 1.0) * 0.52));
+        shaped = Math.sign(clamped) * Math.pow(norm, exponent);
       }
       // Left = +1, Right = -1 in game steering axis
       this.callbacks.onTouchSteer?.(-shaped);
@@ -561,12 +584,120 @@ export class UIManager {
     });
   }
 
+  private buildSensitivityControlsHtml(): string {
+    const label =
+      this.sensitivity <= 0.8
+        ? '柔和稳健'
+        : this.sensitivity <= 1.2
+          ? '标准推荐'
+          : '疾速灵敏';
+    return `
+      <div class="sens-box">
+        <div class="sens-header">
+          <span>🎮 转向灵敏度</span>
+          <span class="sens-value-badge"><strong id="sens-val-text">${this.sensitivity.toFixed(1)}×</strong> · <span id="sens-tier-text">${label}</span></span>
+        </div>
+        <input
+          type="range"
+          id="sens-range-input"
+          class="sens-slider"
+          min="0.5"
+          max="1.8"
+          step="0.1"
+          value="${this.sensitivity.toFixed(1)}"
+        />
+        <div class="sens-presets">
+          <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 0.7) < 0.05 ? 'active' : ''}" data-sens="0.7">柔和 0.7×</button>
+          <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 1.0) < 0.05 ? 'active' : ''}" data-sens="1.0">标准 1.0×</button>
+          <button type="button" class="sens-preset-btn ${Math.abs(this.sensitivity - 1.4) < 0.05 ? 'active' : ''}" data-sens="1.4">灵敏 1.4×</button>
+        </div>
+        <div class="sens-auto-row">
+          <span>⚡ 自动加速（推荐触屏开启）</span>
+          <button type="button" class="sens-toggle-btn ${this.autoAccel ? 'on' : ''}" id="modal-auto-toggle">
+            ${this.autoAccel ? '已开启 ON' : '已关闭 OFF'}
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  private bindSensitivityControls(container: HTMLElement): void {
+    const slider = container.querySelector<HTMLInputElement>('#sens-range-input');
+    const valText = container.querySelector<HTMLElement>('#sens-val-text');
+    const tierText = container.querySelector<HTMLElement>('#sens-tier-text');
+    const presets = container.querySelectorAll<HTMLButtonElement>('.sens-preset-btn');
+    const autoBtn = container.querySelector<HTMLButtonElement>('#modal-auto-toggle');
+
+    const applyVal = (v: number) => {
+      const rounded = Math.round(Math.max(0.5, Math.min(1.8, v)) * 10) / 10;
+      this.sensitivity = rounded;
+      if (slider) slider.value = rounded.toFixed(1);
+      if (valText) valText.textContent = `${rounded.toFixed(1)}×`;
+      if (tierText) {
+        tierText.textContent =
+          rounded <= 0.8 ? '柔和稳健' : rounded <= 1.2 ? '标准推荐' : '疾速灵敏';
+      }
+      presets.forEach((b) => {
+        b.classList.toggle('active', Math.abs(Number(b.dataset.sens) - rounded) < 0.05);
+      });
+      this.callbacks.onChangeSensitivity?.(rounded);
+    };
+
+    slider?.addEventListener('input', () => {
+      applyVal(Number.parseFloat(slider.value));
+    });
+
+    presets.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        applyVal(Number.parseFloat(btn.dataset.sens ?? '1.0'));
+      });
+    });
+
+    autoBtn?.addEventListener('click', () => {
+      const next = this.callbacks.onToggleAutoAccel?.() ?? !this.autoAccel;
+      autoBtn.classList.toggle('on', next);
+      autoBtn.textContent = next ? '已开启 ON' : '已关闭 OFF';
+    });
+  }
+
+  private openStandaloneSettingsModal(): void {
+    this.closeStandaloneSettingsModal();
+    const overlay = document.createElement('div');
+    overlay.className = 'pause-overlay';
+    overlay.innerHTML = `
+      <div class="pause-card">
+        <h2>操控与灵敏度设置</h2>
+        ${this.buildSensitivityControlsHtml()}
+        <div class="pause-btns">
+          <button class="candy-btn pink" id="btn-close-settings">完成 ✓</button>
+        </div>
+      </div>
+    `;
+    this.bindSensitivityControls(overlay);
+    overlay.querySelector('#btn-close-settings')?.addEventListener('click', () => {
+      this.closeStandaloneSettingsModal();
+    });
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) this.closeStandaloneSettingsModal();
+    });
+    this.settingsModal = overlay;
+    this.root.appendChild(overlay);
+  }
+
+  private closeStandaloneSettingsModal(): void {
+    if (this.settingsModal) {
+      this.settingsModal.remove();
+      this.settingsModal = null;
+    }
+  }
+
   private renderPauseOverlay(): void {
     const overlay = document.createElement('div');
     overlay.className = 'pause-overlay';
     overlay.innerHTML = `
       <div class="pause-card">
         <h2>游戏暂停</h2>
+        ${this.buildSensitivityControlsHtml()}
         <div class="pause-btns">
           <button class="candy-btn pink" id="btn-resume">继续竞速 ▶</button>
           <button class="candy-btn sky" id="btn-restart">重新开始本局</button>
@@ -574,6 +705,7 @@ export class UIManager {
         </div>
       </div>
     `;
+    this.bindSensitivityControls(overlay);
     overlay.querySelector('#btn-resume')?.addEventListener('click', () => this.callbacks.onTogglePause());
     overlay.querySelector('#btn-restart')?.addEventListener('click', () => this.callbacks.onRestartRace());
     overlay
