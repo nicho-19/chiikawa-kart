@@ -118,6 +118,8 @@ export interface TextureBundle {
   itemBoxFace: THREE.CanvasTexture;
   shellPattern: THREE.CanvasTexture;
   bannerStripe: THREE.CanvasTexture;
+  chiikawaCrest: THREE.CanvasTexture;
+  auroraCurtain: THREE.CanvasTexture;
   ramenSign: THREE.CanvasTexture;
   coffeeSign: THREE.CanvasTexture;
   sakeCup: THREE.CanvasTexture;
@@ -162,6 +164,8 @@ export function getProceduralTextures(): TextureBundle {
     itemBoxFace: makeItemBoxTexture(),
     shellPattern: makeShellPatternTexture(),
     bannerStripe: makeBannerStripeTexture(),
+    chiikawaCrest: makeChiikawaCrestTexture(),
+    auroraCurtain: makeAuroraCurtainTexture(),
     ramenSign: makeShopSignTexture('郎 ラーメン', '#F9DF7B', '#4A2B1D', '#E8636E'),
     coffeeSign: makeShopSignTexture('むちゃうま珈琲', '#FFF5E2', '#523424', '#7DB88E'),
     sakeCup: makeSakeCupTexture(),
@@ -800,16 +804,22 @@ function makeRampChevronTexture(): THREE.CanvasTexture {
 
 function makeTurnSignTexture(dir: 'left' | 'right'): THREE.CanvasTexture {
   const [c, ctx] = createCanvas(256, 160);
-  ctx.fillStyle = '#2B3B66';
+  // Solid warm cream background fills entire panel so zero black transparent triangles appear!
+  ctx.fillStyle = '#FAF6EE';
+  ctx.fillRect(0, 0, 256, 160);
+
+  ctx.fillStyle = '#2A3B68';
   ctx.beginPath();
-  ctx.roundRect(4, 4, 248, 152, 22);
+  ctx.roundRect(10, 10, 236, 140, 20);
   ctx.fill();
 
-  ctx.lineWidth = 10;
-  ctx.strokeStyle = '#FAF6EE';
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#6D85C2';
+  ctx.beginPath();
+  ctx.roundRect(18, 18, 220, 124, 14);
   ctx.stroke();
 
-  ctx.strokeStyle = '#F7D45E';
+  ctx.strokeStyle = '#FAD961';
   ctx.lineWidth = 18;
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
@@ -818,13 +828,13 @@ function makeTurnSignTexture(dir: 'left' | 'right'): THREE.CanvasTexture {
     const cx = 62 + i * 66;
     ctx.beginPath();
     if (dir === 'right') {
-      ctx.moveTo(cx - 18, 44);
-      ctx.lineTo(cx + 18, 80);
-      ctx.lineTo(cx - 18, 116);
+      ctx.moveTo(cx - 17, 46);
+      ctx.lineTo(cx + 17, 80);
+      ctx.lineTo(cx - 17, 114);
     } else {
-      ctx.moveTo(cx + 18, 44);
-      ctx.lineTo(cx - 18, 80);
-      ctx.lineTo(cx + 18, 116);
+      ctx.moveTo(cx + 17, 46);
+      ctx.lineTo(cx - 17, 80);
+      ctx.lineTo(cx + 17, 114);
     }
     ctx.stroke();
   }
@@ -1035,14 +1045,132 @@ function makeShellPatternTexture(): THREE.CanvasTexture {
 }
 
 function makeBannerStripeTexture(): THREE.CanvasTexture {
-  const [c, ctx] = createCanvas(256, 64);
-  const colors = ['#F48CB0', '#F7D76B', '#7FD2F2', '#A0DF86', '#BEA2F0'];
-  const w = 256 / colors.length;
-  colors.forEach((col, i) => {
-    ctx.fillStyle = col;
-    ctx.fillRect(i * w, 0, w + 1, 64);
-  });
-  return finalizeTexture(c, { repeatX: 4, repeatY: 1 });
+  const [c, ctx] = createCanvas(1024, 160);
+  const bg = ctx.createLinearGradient(0, 0, 1024, 0);
+  bg.addColorStop(0.0, '#F68FB4');
+  bg.addColorStop(0.25, '#F9DA74');
+  bg.addColorStop(0.5, '#7FD4F5');
+  bg.addColorStop(0.75, '#A0E08A');
+  bg.addColorStop(1.0, '#C2A6F2');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 1024, 160);
+
+  // Cream top/bottom trim + checkered racing edge accents
+  ctx.fillStyle = '#FFFDF8';
+  ctx.fillRect(0, 0, 1024, 16);
+  ctx.fillRect(0, 144, 1024, 16);
+
+  for (let x = 0; x < 1024; x += 32) {
+    ctx.fillStyle = (x / 32) % 2 === 0 ? '#3E2B27' : '#FFFDF8';
+    ctx.fillRect(x, 16, 32, 14);
+    ctx.fillRect(x, 130, 32, 14);
+  }
+
+  // Crisp center pill plaque with CHIIKAWA GRAND PRIX lettering
+  ctx.fillStyle = 'rgba(255, 253, 248, 0.94)';
+  ctx.strokeStyle = '#3E2B27';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.roundRect(222, 34, 580, 92, 46);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '900 50px "Arial Rounded MT Bold", "Segoe UI", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#E8528A';
+  ctx.fillText('★ CHIIKAWA GP ★', 512, 82);
+
+  return finalizeTexture(c, { clamp: true });
+}
+
+function makeChiikawaCrestTexture(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(512, 512);
+  ctx.fillStyle = '#FFFEFC';
+  ctx.fillRect(0, 0, 512, 512);
+
+  const ink = '#3B2824';
+  // Rosy hatched cheeks
+  for (const cx of [146, 366]) {
+    ctx.fillStyle = '#FFBFD0';
+    ctx.beginPath();
+    ctx.ellipse(cx, 286, 44, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#4B3430';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    for (const dx of [-16, 0, 16]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx + 6, 276);
+      ctx.lineTo(cx + dx - 6, 296);
+      ctx.stroke();
+    }
+  }
+
+  // Delicate curved brows
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 9;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(174, 186);
+  ctx.quadraticCurveTo(196, 170, 218, 184);
+  ctx.moveTo(338, 186);
+  ctx.quadraticCurveTo(316, 170, 294, 184);
+  ctx.stroke();
+
+  // Compact Nagano sparkling eyes
+  for (const ex of [198, 314]) {
+    ctx.fillStyle = ink;
+    ctx.beginPath();
+    ctx.ellipse(ex, 244, 24, 24, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(ex - 6, 238, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(ex, 246, 15, Math.PI * 0.22, Math.PI * 0.78);
+    ctx.stroke();
+  }
+
+  // Cute tiny cat-w happy mouth
+  ctx.fillStyle = '#F59BB0';
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 9;
+  ctx.beginPath();
+  ctx.moveTo(240, 288);
+  ctx.quadraticCurveTo(256, 314, 272, 288);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.moveTo(234, 278);
+  ctx.quadraticCurveTo(245, 294, 256, 282);
+  ctx.quadraticCurveTo(267, 294, 278, 278);
+  ctx.stroke();
+
+  return finalizeTexture(c, { clamp: true });
+}
+
+function makeAuroraCurtainTexture(): THREE.CanvasTexture {
+  const [c, ctx] = createCanvas(512, 256);
+  ctx.clearRect(0, 0, 512, 256);
+
+  for (let x = 0; x < 512; x += 4) {
+    const wave = 0.5 + 0.5 * Math.sin(x * 0.045) * Math.cos(x * 0.017);
+    const g = ctx.createLinearGradient(0, 0, 0, 256);
+    const hue = 175 + Math.sin(x * 0.014) * 58; // mint-cyan -> lavender-pink
+    g.addColorStop(0.0, `hsla(${hue}, 82%, 74%, 0)`);
+    g.addColorStop(0.28, `hsla(${hue}, 82%, 74%, ${0.08 + wave * 0.14})`);
+    g.addColorStop(0.68, `hsla(${hue + 22}, 78%, 70%, ${0.14 + wave * 0.18})`);
+    g.addColorStop(1.0, `hsla(${hue + 30}, 78%, 68%, 0)`);
+    ctx.fillStyle = g;
+    ctx.fillRect(x, 0, 5, 256);
+  }
+  return finalizeTexture(c);
 }
 
 function makeShopSignTexture(
