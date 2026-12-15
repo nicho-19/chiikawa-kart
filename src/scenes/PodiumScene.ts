@@ -122,7 +122,7 @@ export class PodiumScene {
     this.dynamicGroup.position.set(x, 0, 0);
   }
 
-  public setTopThree(ids: [CharacterId, CharacterId, CharacterId]): void {
+  public setTopThree(ids: CharacterId[]): void {
     while (this.dynamicGroup.children.length > 0) {
       this.dynamicGroup.remove(this.dynamicGroup.children[0]);
     }
@@ -137,6 +137,7 @@ export class PodiumScene {
 
     placements.forEach((p, idx) => {
       const id = ids[idx];
+      if (!id) return;
       const rig = buildCharacterRig(id);
       rig.root.position.set(p.x, p.y, 0);
       rig.root.scale.setScalar(p.scale);
@@ -159,7 +160,7 @@ export class PodiumScene {
     });
 
     // Park 1st place kart proudly off to the side of the podium!
-    const champKart = buildKartVisual(ids[0]);
+    const champKart = buildKartVisual(ids[0] ?? 'chiikawa');
     champKart.character.root.visible = false;
     champKart.root.position.set(-5.8, 0.04, 2.2);
     champKart.root.rotation.y = 0.72;

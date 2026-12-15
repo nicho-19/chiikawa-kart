@@ -49,6 +49,7 @@ export class GameManager {
   private state: GameState = 'TITLE';
   private selectedChar: CharacterId = 'chiikawa';
   private selectedTrack: TrackId = 'sunflower_meadow';
+  private soloAiCount = 7;
   private loadedTrackId: TrackId | null = null;
 
   private elapsed = 0;
@@ -95,6 +96,8 @@ export class GameManager {
             roomCode: snap.roomCode,
             humanCount: Math.max(1, snap.players.length),
             isHost: snap.isHost,
+            transportMode: snap.transportMode,
+            pingMs: snap.pingMs,
           });
         }
       },
@@ -183,6 +186,10 @@ export class GameManager {
           this.multiplayer.setTrack(id);
         }
       },
+      onChangeSoloAiCount: (count) => {
+        this.audio.playUiClick();
+        this.soloAiCount = Math.max(0, Math.min(7, Math.round(count)));
+      },
       onStartRace: () => {
         this.audio.playUiClick();
         this.isOnlineRace = false;
@@ -215,6 +222,10 @@ export class GameManager {
       onOnlineCreateRoom: () => {
         this.audio.playUiClick();
         void this.multiplayer.createRoom(this.selectedChar, this.selectedTrack);
+      },
+      onOnlineSetAiCount: (count) => {
+        this.audio.playUiClick();
+        this.multiplayer.setAiCount(count);
       },
       onOnlineJoinRoom: (code) => {
         this.audio.playUiClick();
@@ -495,11 +506,10 @@ export class GameManager {
         return kart;
       });
     } else {
-      // Spawn all 8 Chiikawa-world racers for solo racing / title demo
-      const roster: CharacterId[] = [
-        ...ALL_CHARACTER_IDS.filter((id) => id !== this.selectedChar),
-        this.selectedChar,
-      ];
+      // Spawn player + chosen soloAiCount AI opponents (title demo always shows full 8 karts!)
+      const aiTarget = isTitleDemo ? ALL_CHARACTER_IDS.length - 1 : this.soloAiCount;
+      const aiChars = ALL_CHARACTER_IDS.filter((id) => id !== this.selectedChar).slice(0, aiTarget);
+      const roster: CharacterId[] = [...aiChars, this.selectedChar];
 
       this.karts = roster.map((charId, idx) => {
         const isPlayer = !isTitleDemo && charId === this.selectedChar;
@@ -566,6 +576,7 @@ export class GameManager {
     this.ui.setState('SELECT_TRACK', {
       selectedChar: this.selectedChar,
       selectedTrack: this.selectedTrack,
+      soloAiCount: this.soloAiCount,
     });
     this.audio.updateEngine(false, 0, false, 0, false, 0.016);
     this.audio.setBgmTheme('title');
@@ -599,6 +610,8 @@ export class GameManager {
         roomCode,
         humanCount: payload.gridSlots.filter((s) => s.kind === 'human').length,
         isHost: this.multiplayer.getIsHost(),
+        transportMode: this.multiplayer.getTransportMode(),
+        pingMs: this.multiplayer.getPingMs(),
       });
     }
 
@@ -661,11 +674,7 @@ export class GameManager {
     this.audio.setBgmTheme('podium');
 
     const results = this.buildFinalResults();
-    const top3: [CharacterId, CharacterId, CharacterId] = [
-      results[0]?.characterId ?? 'chiikawa',
-      results[1]?.characterId ?? 'hachiware',
-      results[2]?.characterId ?? 'usagi',
-    ];
+    const top3 = results.slice(0, 3).map((r) => r.characterId);
     this.podiumScene.setTopThree(top3);
 
     this.renderer.configurePost({ bloomStrength: 0.1, bloomThreshold: 1.25, exposure: 1.02 });
@@ -1043,7 +1052,7 @@ export class GameManager {
       : this.readPlayerInput();
     const kartEvents = this.makeKartEvents();
     const itemEvents = this.makeItemEvents();
-    const nowMs = Date.now();
+    const nowPerfMs = performance.now();
     const hostAiStates: Array<{
       peerId: string;
       snap: ReturnType<KartController['getNetworkSnapshot']>;
@@ -1077,7 +1086,7 @@ export class GameManager {
           this.multiplayer.maybeBroadcastLocalKart(dt, k.getNetworkSnapshot());
         }
       } else if (k.isRemote) {
-        if (!k.isRemoteHuman && k.isRemoteStale(nowMs, 1600)) {
+        if (!k.isRemoteHuman && k.isRemoteStale(nowPerfMs, 1600)) {
           // Graceful local AI coasting fallback if Host AI packets pause briefly
           const { input, speedMultiplier } = this.ai.computeInput(
             k,

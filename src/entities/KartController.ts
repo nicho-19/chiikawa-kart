@@ -3,7 +3,7 @@ import { CHARACTERS } from '../data/characters';
 import { ParticleSystem } from '../engine/ParticleSystem';
 import { TrackSpline } from '../track/TrackSpline';
 import { CharacterConfig, CharacterId, ExpressionType, InputState, ItemType } from '../types/game';
-import type { RemoteKartSnapshot } from '../net/MultiplayerManager';
+import type { LocalKartTelemetry, RemoteKartSnapshot } from '../net/MultiplayerManager';
 import { buildKartVisual, KartVisualRig } from './KartBuilder';
 
 export interface KartEvents {
@@ -33,14 +33,17 @@ export class KartController {
   public displayName: string;
   public readonly visual: KartVisualRig;
 
-  // Remote multiplayer interpolation target state
-  private remoteTargetPos = new THREE.Vector3();
-  private remoteTargetHeading = 0;
-  private remoteTargetSpeed = 0;
-  private remoteTargetSteer = 0;
-  private remoteLastUpdateMs = 0;
+  // Remote multiplayer jitter-buffered Hermite interpolation state
+  private remoteBuffer: RemoteKartSnapshot[] = [];
+  private remoteLastSeq = 0;
+  private remoteClockOffsetMs = 0;
+  private remoteClockInit = false;
+  private remoteJitterMs = 14;
+  private remoteLastUpdatePerf = 0;
+  private remoteViaP2p = false;
   private remoteExpr: ExpressionType = 'normal';
   private remoteHasSnapshot = false;
+  public yawRate = 0;
 
   // Spatial physics state
   public position = new THREE.Vector3();
@@ -228,14 +231,18 @@ export class KartController {
     this.incomingWarning = 'none';
 
     this.remoteHasSnapshot = false;
-    this.remoteTargetPos.copy(this.position);
-    this.remoteTargetHeading = this.heading;
-    this.remoteTargetSpeed = 0;
-    this.remoteTargetSteer = 0;
+    this.remoteBuffer = [];
+    this.remoteLastSeq = 0;
+    this.remoteClockOffsetMs = 0;
+    this.remoteClockInit = false;
+    this.remoteJitterMs = 14;
+    this.remoteLastUpdatePerf = 0;
+    this.remoteViaP2p = false;
+    this.yawRate = 0;
     this.syncVisualTransform(0.016, 0);
   }
 
-  public getNetworkSnapshot(): Omit<RemoteKartSnapshot, 'peerId' | 'receivedAt'> {
+  public getNetworkSnapshot(): LocalKartTelemetry {
     const isHit = this.hitSpinTimer > 0 || this.hitLaunchTimer > 0;
     const isBoosting = this.boostTimer > 0 || this.invincibleTimer > 0;
     let expr: ExpressionType = 'normal';
@@ -250,6 +257,7 @@ export class KartController {
       y: this.position.y,
       z: this.position.z,
       heading: this.heading,
+      yawRate: this.yawRate,
       speed: this.speed,
       steer: this.smoothSteer,
       driftDir: this.driftDir,
@@ -268,18 +276,46 @@ export class KartController {
   }
 
   public applyRemoteSnapshot(snap: RemoteKartSnapshot): void {
-    this.remoteTargetPos.set(snap.x, snap.y, snap.z);
-    this.remoteTargetHeading = snap.heading;
-    this.remoteTargetSpeed = snap.speed;
-    this.remoteTargetSteer = snap.steer;
-    this.remoteLastUpdateMs = snap.receivedAt;
+    // Discard stale out-of-order UDP packets or duplicates when both P2P & MQTT overlap briefly
+    if (snap.seq > 0 && snap.seq <= this.remoteLastSeq) return;
+    if (snap.seq > 0) this.remoteLastSeq = snap.seq;
+
+    this.remoteViaP2p = snap.viaP2p;
+    this.remoteLastUpdatePerf = snap.receivedAt;
     this.remoteExpr = snap.expr;
+
+    // Asymmetric remote clock offset tracking + arrival jitter EWMA!
+    const observedOffset = snap.receivedAt - snap.sentAt;
+    if (!this.remoteClockInit) {
+      this.remoteClockOffsetMs = observedOffset;
+      this.remoteClockInit = true;
+    } else {
+      const delta = observedOffset - this.remoteClockOffsetMs;
+      this.remoteJitterMs = this.remoteJitterMs * 0.84 + Math.min(130, Math.abs(delta)) * 0.16;
+      // Converge faster toward lower-latency arrivals (true min RTT) and gently track positive drift
+      this.remoteClockOffsetMs += delta < 0 ? delta * 0.28 : delta * 0.04;
+    }
+
+    // Push into ordered snapshot ring buffer (max 18 snapshots)
+    if (
+      this.remoteBuffer.length === 0 ||
+      snap.sentAt >= this.remoteBuffer[this.remoteBuffer.length - 1].sentAt
+    ) {
+      this.remoteBuffer.push(snap);
+    } else {
+      let idx = this.remoteBuffer.length - 1;
+      while (idx > 0 && this.remoteBuffer[idx - 1].sentAt > snap.sentAt) idx--;
+      this.remoteBuffer.splice(idx, 0, snap);
+    }
+    if (this.remoteBuffer.length > 18) {
+      this.remoteBuffer.splice(0, this.remoteBuffer.length - 18);
+    }
 
     this.driftDir = snap.driftDir;
     this.driftLevel = snap.driftLevel;
-    this.boostTimer = snap.isBoosting ? 0.25 : 0;
-    this.invincibleTimer = snap.isInvincible ? 0.35 : 0;
-    this.hitSpinTimer = snap.isHit ? 0.28 : 0;
+    this.boostTimer = snap.isBoosting ? 0.3 : 0;
+    this.invincibleTimer = snap.isInvincible ? 0.4 : 0;
+    this.hitSpinTimer = snap.isHit ? 0.3 : 0;
     if (snap.isTaunting && this.tauntTimer <= 0) {
       this.tauntTimer = 0.4;
     }
@@ -291,7 +327,7 @@ export class KartController {
 
     if (!this.remoteHasSnapshot) {
       this.remoteHasSnapshot = true;
-      this.position.copy(this.remoteTargetPos);
+      this.position.set(snap.x, snap.y, snap.z);
       this.heading = snap.heading;
       this.speed = snap.speed;
     }
@@ -306,8 +342,8 @@ export class KartController {
     );
   }
 
-  public isRemoteStale(nowMs: number, maxAgeMs = 1400): boolean {
-    return !this.remoteHasSnapshot || nowMs - this.remoteLastUpdateMs > maxAgeMs;
+  public isRemoteStale(nowPerfMs: number, maxAgeMs = 1500): boolean {
+    return !this.remoteHasSnapshot || nowPerfMs - this.remoteLastUpdatePerf > maxAgeMs;
   }
 
   public stepRemoteInterpolation(
@@ -325,30 +361,113 @@ export class KartController {
     }
     this.visual.updateBubble(dt);
 
-    // Dead-reckoning prediction (clamped to 180ms so rubber-banding never overshoots!)
-    const ageSec = Math.min(0.18, Math.max(0, (Date.now() - this.remoteLastUpdateMs) / 1000));
-    const predX = this.remoteTargetPos.x + Math.sin(this.remoteTargetHeading) * this.remoteTargetSpeed * ageSec;
-    const predZ = this.remoteTargetPos.z + Math.cos(this.remoteTargetHeading) * this.remoteTargetSpeed * ageSec;
-    const predY = this.remoteTargetPos.y;
-
-    const distSq =
-      (predX - this.position.x) * (predX - this.position.x) +
-      (predZ - this.position.z) * (predZ - this.position.z);
-
-    if (distSq > 26 * 26) {
-      // Snap cleanly on teleport/rescue
-      this.position.set(predX, predY, predZ);
-      this.heading = this.remoteTargetHeading;
-    } else {
-      const alpha = 1 - Math.exp(-dt * 15);
-      this.position.x += (predX - this.position.x) * alpha;
-      this.position.y += (predY - this.position.y) * alpha;
-      this.position.z += (predZ - this.position.z) * alpha;
-      this.heading += this.wrapAngle(this.remoteTargetHeading - this.heading) * (1 - Math.exp(-dt * 16));
+    if (this.remoteBuffer.length === 0) {
+      this.syncVisualTransform(dt, elapsed);
+      return;
     }
 
-    this.speed += (this.remoteTargetSpeed - this.speed) * (1 - Math.exp(-dt * 12));
-    this.smoothSteer += (this.remoteTargetSteer - this.smoothSteer) * (1 - Math.exp(-dt * 12));
+    // Adaptive jitter buffer: ~55-75ms over WebRTC UDP P2P, ~95-140ms over MQTT TCP fallback!
+    const baseDelay = this.remoteViaP2p ? 52 : 94;
+    const maxDelay = this.remoteViaP2p ? 130 : 195;
+    const interpDelayMs = THREE.MathUtils.clamp(
+      baseDelay + this.remoteJitterMs * 1.45,
+      baseDelay,
+      maxDelay
+    );
+    const renderRemoteTime = performance.now() - this.remoteClockOffsetMs - interpDelayMs;
+
+    // Trim consumed snapshots while keeping at least 2 entries for active bracket
+    while (this.remoteBuffer.length > 2 && this.remoteBuffer[1].sentAt <= renderRemoteTime) {
+      this.remoteBuffer.shift();
+    }
+
+    let targetX = this.position.x;
+    let targetY = this.position.y;
+    let targetZ = this.position.z;
+    let targetHeading = this.heading;
+    let targetSpeed = this.speed;
+    let targetSteer = this.smoothSteer;
+
+    const first = this.remoteBuffer[0];
+    const last = this.remoteBuffer[this.remoteBuffer.length - 1];
+
+    if (renderRemoteTime <= first.sentAt) {
+      targetX = first.x;
+      targetY = first.y;
+      targetZ = first.z;
+      targetHeading = first.heading;
+      targetSpeed = first.speed;
+      targetSteer = first.steer;
+    } else if (renderRemoteTime >= last.sentAt) {
+      // Curved arc extrapolation using sender yawRate (zero sudden braking or corner overshoot!)
+      const extraSec = THREE.MathUtils.clamp((renderRemoteTime - last.sentAt) / 1000, 0, 0.42);
+      const speedDecay = extraSec > 0.2 ? Math.exp(-(extraSec - 0.2) * 2.2) : 1.0;
+      const effSpeed = last.speed * speedDecay;
+      const midHeading = last.heading + last.yawRate * extraSec * 0.38;
+      targetHeading = last.heading + last.yawRate * extraSec * 0.72;
+      targetX = last.x + Math.sin(midHeading) * effSpeed * extraSec;
+      targetY = last.y;
+      targetZ = last.z + Math.cos(midHeading) * effSpeed * extraSec;
+      targetSpeed = effSpeed;
+      targetSteer = last.steer;
+    } else {
+      // Exact bracket [A, B] -> C1-continuous Cubic Hermite Spline interpolation!
+      let a = first;
+      let b = last;
+      for (let i = 0; i < this.remoteBuffer.length - 1; i++) {
+        if (
+          this.remoteBuffer[i].sentAt <= renderRemoteTime &&
+          this.remoteBuffer[i + 1].sentAt >= renderRemoteTime
+        ) {
+          a = this.remoteBuffer[i];
+          b = this.remoteBuffer[i + 1];
+          break;
+        }
+      }
+
+      const spanMs = Math.max(1, b.sentAt - a.sentAt);
+      const spanSec = THREE.MathUtils.clamp(spanMs / 1000, 0.001, 0.45);
+      const u = THREE.MathUtils.clamp((renderRemoteTime - a.sentAt) / spanMs, 0, 1);
+      const u2 = u * u;
+      const u3 = u2 * u;
+
+      const h00 = 2 * u3 - 3 * u2 + 1;
+      const h10 = u3 - 2 * u2 + u;
+      const h01 = -2 * u3 + 3 * u2;
+      const h11 = u3 - u2;
+
+      const vAx = Math.sin(a.heading) * a.speed * spanSec;
+      const vAz = Math.cos(a.heading) * a.speed * spanSec;
+      const vBx = Math.sin(b.heading) * b.speed * spanSec;
+      const vBz = Math.cos(b.heading) * b.speed * spanSec;
+
+      targetX = h00 * a.x + h10 * vAx + h01 * b.x + h11 * vBx;
+      targetZ = h00 * a.z + h10 * vAz + h01 * b.z + h11 * vBz;
+      targetY = THREE.MathUtils.lerp(a.y, b.y, u);
+      targetHeading = a.heading + this.wrapAngle(b.heading - a.heading) * u;
+      targetSpeed = THREE.MathUtils.lerp(a.speed, b.speed, u);
+      targetSteer = THREE.MathUtils.lerp(a.steer, b.steer, u);
+    }
+
+    const distSq =
+      (targetX - this.position.x) * (targetX - this.position.x) +
+      (targetZ - this.position.z) * (targetZ - this.position.z);
+
+    if (distSq > 28 * 28) {
+      // Clean snap on respawn/rescue teleport
+      this.position.set(targetX, targetY, targetZ);
+      this.heading = targetHeading;
+    } else {
+      // Ultra-tight visual spring blends extrapolation-to-interpolation seamlessly with zero jitter!
+      const posAlpha = 1 - Math.exp(-dt * 26);
+      this.position.x += (targetX - this.position.x) * posAlpha;
+      this.position.y += (targetY - this.position.y) * posAlpha;
+      this.position.z += (targetZ - this.position.z) * posAlpha;
+      this.heading += this.wrapAngle(targetHeading - this.heading) * (1 - Math.exp(-dt * 26));
+    }
+
+    this.speed += (targetSpeed - this.speed) * (1 - Math.exp(-dt * 18));
+    this.smoothSteer += (targetSteer - this.smoothSteer) * (1 - Math.exp(-dt * 16));
     this.forward.set(Math.sin(this.heading), 0, Math.cos(this.heading));
 
     const proj = spline.projectPoint(this.position, this.splineIndex);
@@ -673,7 +792,8 @@ export class KartController {
       }
     }
 
-    // Compute steering turn rate
+    // Compute steering turn rate & track smooth yawRate for curved multiplayer interpolation!
+    const prevHeading = this.heading;
     const speedFactor = THREE.MathUtils.clamp(Math.abs(this.speed) / 14, 0.15, 1.0);
     const reverseSign = this.speed < -0.5 ? -1 : 1;
 
@@ -689,6 +809,8 @@ export class KartController {
         this.heading += steerInput * phys.turnSpeed * sens * speedFactor * reverseSign * dt;
       }
     }
+    const instYawRate = this.wrapAngle(this.heading - prevHeading) / Math.max(0.001, dt);
+    this.yawRate += (instYawRate - this.yawRate) * (1 - Math.exp(-dt * 14));
 
     // Compute acceleration & target max speed
     let topSpeed = phys.maxSpeed * speedMultiplier;

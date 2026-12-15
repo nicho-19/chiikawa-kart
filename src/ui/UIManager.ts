@@ -28,6 +28,7 @@ export interface UICallbacks {
   onConfirmCharacter: () => void;
   onBackToTitle: () => void;
   onSelectTrack: (id: TrackId) => void;
+  onChangeSoloAiCount: (count: number) => void;
   onStartRace: () => void;
   onBackToCharSelect: () => void;
   onTogglePause: () => void;
@@ -38,6 +39,7 @@ export interface UICallbacks {
   onOnlineCreateRoom: () => void;
   onOnlineJoinRoom: (code: string) => void;
   onOnlineLeaveRoom: () => void;
+  onOnlineSetAiCount: (count: number) => void;
   onOnlineToggleReady: () => void;
   onOnlineStartRace: () => void;
   onOnlineReturnToLobby: () => void;
@@ -59,6 +61,7 @@ export class UIManager {
 
   private selectedChar: CharacterId = 'chiikawa';
   private selectedTrack: TrackId = 'sunflower_meadow';
+  private soloAiCount = 7;
   private currentState: GameState = 'TITLE';
   private isTouchMode = false;
   private autoAccel = false;
@@ -66,7 +69,13 @@ export class UIManager {
   private quality: 'performance' | 'high' = 'performance';
   private minimapFrameSkip = 0;
   private lobbySnapshot: LobbySnapshot | null = null;
-  private onlineBadgeInfo: { roomCode: string; humanCount: number; isHost: boolean } | null = null;
+  private onlineBadgeInfo: {
+    roomCode: string;
+    humanCount: number;
+    isHost: boolean;
+    transportMode: 'p2p' | 'relay';
+    pingMs: number | null;
+  } | null = null;
   private joinCodeDraft = '';
   private copyToastTimer: number | null = null;
 
@@ -149,12 +158,34 @@ export class UIManager {
     this.quality = q;
   }
 
-  public setOnlineBadge(info: { roomCode: string; humanCount: number; isHost: boolean } | null): void {
+  public setOnlineBadge(
+    info: {
+      roomCode: string;
+      humanCount: number;
+      isHost: boolean;
+      transportMode: 'p2p' | 'relay';
+      pingMs: number | null;
+    } | null
+  ): void {
     this.onlineBadgeInfo = info;
     const badgeEl = this.screenContainer?.querySelector<HTMLElement>('#hud-online-badge');
     if (badgeEl && info) {
-      badgeEl.textContent = `🌐 房号 ${info.roomCode} · ${info.humanCount}人联机`;
+      badgeEl.textContent = this.formatOnlineBadgeText(info);
+      badgeEl.classList.toggle('is-p2p', info.transportMode === 'p2p');
     }
+  }
+
+  private formatOnlineBadgeText(info: {
+    roomCode: string;
+    humanCount: number;
+    transportMode: 'p2p' | 'relay';
+    pingMs: number | null;
+  }): string {
+    const pingPart = info.pingMs !== null ? ` ${info.pingMs}ms` : '';
+    if (info.transportMode === 'p2p') {
+      return `⚡ P2P直连${pingPart} · 房号 ${info.roomCode}`;
+    }
+    return `🌐 房号 ${info.roomCode} · ${info.humanCount}人${pingPart}`;
   }
 
   public updateOnlineLobby(snapshot: LobbySnapshot): void {
@@ -198,6 +229,7 @@ export class UIManager {
     extra?: {
       selectedChar?: CharacterId;
       selectedTrack?: TrackId;
+      soloAiCount?: number;
       results?: RaceResultEntry[];
       playerRank?: number;
       trackConfig?: TrackConfig;
@@ -206,6 +238,7 @@ export class UIManager {
     this.currentState = state;
     if (extra?.selectedChar) this.selectedChar = extra.selectedChar;
     if (extra?.selectedTrack) this.selectedTrack = extra.selectedTrack;
+    if (extra?.soloAiCount !== undefined) this.soloAiCount = extra.soloAiCount;
 
     this.speedLines.classList.remove('active');
     this.hudRefs = null;
@@ -407,9 +440,12 @@ export class UIManager {
     }
 
     // INSIDE A ROOM!
+    const pingText = snap?.pingMs !== null && snap?.pingMs !== undefined ? ` · ${snap.pingMs}ms` : '';
     const statusLabel =
       status === 'connected'
-        ? `🟢 已连接 · ${snap?.brokerName ?? '云端节点'}`
+        ? snap?.transportMode === 'p2p'
+          ? `⚡ P2P UDP 直连${pingText}`
+          : `🟢 ${snap?.brokerName ?? '云端节点'}${pingText}`
         : status === 'connecting'
           ? '🟡 正在连接联机节点…'
           : '🔴 连接中断，请重新进房';
@@ -451,7 +487,21 @@ export class UIManager {
     }).join('');
 
     const myEntry = players.find((p) => p.peerId === snap?.myPeerId);
-    const aiFillCount = Math.max(0, 8 - players.length);
+    const aiCount = snap?.aiCount ?? 0;
+    const maxAi = snap?.maxAiCount ?? Math.max(0, 8 - players.length);
+    const totalCars = players.length + aiCount;
+    const aiSummary =
+      aiCount === 0
+        ? `仅好友竞速（共 ${totalCars} 车）`
+        : `+${aiCount} 名 AI（共 ${totalCars} 车）`;
+
+    const aiPresetValues = Array.from(new Set([0, 2, 4, maxAi])).filter((v) => v <= maxAi);
+    const aiPresetsHtml = aiPresetValues
+      .map((v) => {
+        const label = v === 0 ? '0 纯好友' : v === maxAi && maxAi > 0 ? `满编(${v})` : `${v}`;
+        return `<button type="button" class="ai-preset-btn ${aiCount === v ? 'active' : ''}" data-oai="${v}">${label}</button>`;
+      })
+      .join('');
 
     this.screenContainer.innerHTML = `
       <div class="select-char-screen online-lobby-screen">
@@ -465,15 +515,31 @@ export class UIManager {
               <button type="button" class="candy-btn gold online-copy-btn" id="btn-copy-invite">
                 📋 复制邀请链接
               </button>
-              <div class="online-status-line">${statusLabel}</div>
+              <div class="online-status-line ${snap?.transportMode === 'p2p' ? 'p2p-active' : ''}">${statusLabel}</div>
             </div>
           </div>
 
           <div class="online-section-head">
             <span>在线车手（${players.length} / 8 人）</span>
-            <span class="online-ai-badge">🤖 +${aiFillCount} 名 AI 补齐满编</span>
+            <span class="online-ai-badge">🤖 ${aiSummary}</span>
           </div>
           <div class="online-roster">${rosterHtml}</div>
+
+          <div class="ai-picker-bar online-ai-bar">
+            <div class="ai-picker-top">
+              <span class="ai-picker-label">🤖 电脑 AI 对手数量${isHost ? '' : '（房主设定）'}</span>
+              ${
+                isHost
+                  ? `<div class="ai-stepper">
+                      <button type="button" class="ai-step-btn" id="btn-oai-dec" ${aiCount <= 0 ? 'disabled' : ''}>−</button>
+                      <span class="ai-step-val">${aiCount} 名</span>
+                      <button type="button" class="ai-step-btn" id="btn-oai-inc" ${aiCount >= maxAi ? 'disabled' : ''}>+</button>
+                    </div>`
+                  : `<span class="ai-step-val">${aiCount} 名 AI</span>`
+              }
+            </div>
+            ${isHost ? `<div class="ai-preset-row">${aiPresetsHtml}</div>` : ''}
+          </div>
 
           <div class="online-field" style="margin-top:8px">
             <div class="online-label">切换你的出战角色</div>
@@ -490,7 +556,7 @@ export class UIManager {
             ${
               isHost
                 ? `<button type="button" class="candy-btn pink" id="btn-host-start" ${status !== 'connected' ? 'disabled' : ''}>
-                    🏁 全员发车！
+                    🏁 全员发车！（${totalCars}车）
                   </button>`
                 : `<button type="button" class="candy-btn ${myEntry?.ready ? 'sky' : 'pink'}" id="btn-guest-ready">
                     ${myEntry?.ready ? '⏳ 等待房主发车（取消准备）' : '✅ 我已准备好'}
@@ -529,6 +595,18 @@ export class UIManager {
           const tid = btn.dataset.otrack as TrackId;
           this.selectedTrack = tid;
           this.callbacks.onSelectTrack(tid);
+        });
+      });
+
+      this.screenContainer.querySelector('#btn-oai-dec')?.addEventListener('click', () => {
+        this.callbacks.onOnlineSetAiCount(Math.max(0, aiCount - 1));
+      });
+      this.screenContainer.querySelector('#btn-oai-inc')?.addEventListener('click', () => {
+        this.callbacks.onOnlineSetAiCount(Math.min(maxAi, aiCount + 1));
+      });
+      this.screenContainer.querySelectorAll<HTMLButtonElement>('[data-oai]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.callbacks.onOnlineSetAiCount(Number(btn.dataset.oai ?? 0));
         });
       });
     }
@@ -647,6 +725,23 @@ export class UIManager {
 
           <div class="track-cards">${cardsHtml}</div>
 
+          <div class="ai-picker-bar solo-ai-bar">
+            <div class="ai-picker-top">
+              <span class="ai-picker-label">🤖 电脑 AI 选手数量（共 ${this.soloAiCount + 1} 车同场）</span>
+              <div class="ai-stepper">
+                <button type="button" class="ai-step-btn" id="btn-sai-dec" ${this.soloAiCount <= 0 ? 'disabled' : ''}>−</button>
+                <span class="ai-step-val">${this.soloAiCount} 名 AI</span>
+                <button type="button" class="ai-step-btn" id="btn-sai-inc" ${this.soloAiCount >= 7 ? 'disabled' : ''}>+</button>
+              </div>
+            </div>
+            <div class="ai-preset-row">
+              <button type="button" class="ai-preset-btn ${this.soloAiCount === 0 ? 'active' : ''}" data-sai="0">0 独自练车</button>
+              <button type="button" class="ai-preset-btn ${this.soloAiCount === 3 ? 'active' : ''}" data-sai="3">3 名 AI</button>
+              <button type="button" class="ai-preset-btn ${this.soloAiCount === 5 ? 'active' : ''}" data-sai="5">5 名 AI</button>
+              <button type="button" class="ai-preset-btn ${this.soloAiCount === 7 ? 'active' : ''}" data-sai="7">7 满编8车</button>
+            </div>
+          </div>
+
           <div class="panel-footer">
             <button class="candy-btn cream" id="btn-back-char">← 重选角色</button>
             <button class="candy-btn gold" id="btn-launch-race">🏁 立刻发车！</button>
@@ -671,6 +766,23 @@ export class UIManager {
         this.selectedTrack = id;
         this.callbacks.onSelectTrack(id);
         this.renderTrackSelectScreen();
+      });
+    });
+
+    const updateSoloAi = (next: number) => {
+      this.soloAiCount = Math.max(0, Math.min(7, next));
+      this.callbacks.onChangeSoloAiCount(this.soloAiCount);
+      this.renderTrackSelectScreen();
+    };
+    this.screenContainer.querySelector('#btn-sai-dec')?.addEventListener('click', () => {
+      updateSoloAi(this.soloAiCount - 1);
+    });
+    this.screenContainer.querySelector('#btn-sai-inc')?.addEventListener('click', () => {
+      updateSoloAi(this.soloAiCount + 1);
+    });
+    this.screenContainer.querySelectorAll<HTMLButtonElement>('[data-sai]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        updateSoloAi(Number(btn.dataset.sai ?? 7));
       });
     });
 
@@ -747,7 +859,7 @@ export class UIManager {
         <div class="hud-top-right">
           ${
             this.onlineBadgeInfo
-              ? `<div class="hud-online-badge" id="hud-online-badge">🌐 房号 ${escapeHtml(this.onlineBadgeInfo.roomCode)} · ${this.onlineBadgeInfo.humanCount}人联机</div>`
+              ? `<div class="hud-online-badge ${this.onlineBadgeInfo.transportMode === 'p2p' ? 'is-p2p' : ''}" id="hud-online-badge">${escapeHtml(this.formatOnlineBadgeText(this.onlineBadgeInfo))}</div>`
               : ''
           }
           <div class="hud-pill hud-lap-pill">
