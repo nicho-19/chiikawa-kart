@@ -4,6 +4,7 @@ export type GameState =
   | 'TITLE'
   | 'SELECT_CHAR'
   | 'SELECT_TRACK'
+  | 'ONLINE_LOBBY'
   | 'INTRO'
   | 'COUNTDOWN'
   | 'RACING'
@@ -146,6 +147,7 @@ export interface RaceResultEntry {
   characterId: CharacterId;
   name: string;
   isPlayer: boolean;
+  isRemoteHuman?: boolean;
   rank: number;
   finished: boolean;
   totalTime: number;
@@ -178,6 +180,7 @@ export interface KartHudSnapshot {
     z: number;
     color: string;
     isPlayer: boolean;
+    isRemoteHuman?: boolean;
     rank: number;
   }>;
 }

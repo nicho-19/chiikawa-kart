@@ -1,5 +1,6 @@
 import { CHARACTERS, PLAYABLE_CHARACTER_IDS } from '../data/characters';
 import { TRACK_LIST } from '../data/tracks';
+import type { LobbySnapshot } from '../net/MultiplayerManager';
 import { TrackSpline } from '../track/TrackSpline';
 import {
   CharacterId,
@@ -22,6 +23,7 @@ import {
 
 export interface UICallbacks {
   onStartFromTitle: () => void;
+  onOpenOnlineLobby: () => void;
   onSelectCharacter: (id: CharacterId) => void;
   onConfirmCharacter: () => void;
   onBackToTitle: () => void;
@@ -32,6 +34,13 @@ export interface UICallbacks {
   onRestartRace: () => void;
   onQuitToTrackSelect: () => void;
   onToggleMute: () => boolean;
+  onOnlineSetNickname: (name: string) => void;
+  onOnlineCreateRoom: () => void;
+  onOnlineJoinRoom: (code: string) => void;
+  onOnlineLeaveRoom: () => void;
+  onOnlineToggleReady: () => void;
+  onOnlineStartRace: () => void;
+  onOnlineReturnToLobby: () => void;
   onVirtualKey?: (code: string, pressed: boolean) => void;
   onTouchSteer?: (axis: number) => void;
   onToggleAutoAccel?: () => boolean;
@@ -56,6 +65,10 @@ export class UIManager {
   private sensitivity = 1.0;
   private quality: 'performance' | 'high' = 'performance';
   private minimapFrameSkip = 0;
+  private lobbySnapshot: LobbySnapshot | null = null;
+  private onlineBadgeInfo: { roomCode: string; humanCount: number; isHost: boolean } | null = null;
+  private joinCodeDraft = '';
+  private copyToastTimer: number | null = null;
 
   // Cached HUD DOM references for 60FPS zero-layout-thrash updates
   private hudRefs: {
@@ -136,6 +149,38 @@ export class UIManager {
     this.quality = q;
   }
 
+  public setOnlineBadge(info: { roomCode: string; humanCount: number; isHost: boolean } | null): void {
+    this.onlineBadgeInfo = info;
+    const badgeEl = this.screenContainer?.querySelector<HTMLElement>('#hud-online-badge');
+    if (badgeEl && info) {
+      badgeEl.textContent = `🌐 房号 ${info.roomCode} · ${info.humanCount}人联机`;
+    }
+  }
+
+  public updateOnlineLobby(snapshot: LobbySnapshot): void {
+    this.lobbySnapshot = snapshot;
+    this.selectedChar = snapshot.myChar;
+    this.selectedTrack = snapshot.selectedTrack;
+    if (this.currentState !== 'ONLINE_LOBBY') return;
+
+    // Avoid interrupting user typing inside nickname / room-code inputs before joining
+    const active = document.activeElement;
+    if (
+      !snapshot.roomCode &&
+      active instanceof HTMLInputElement &&
+      (active.id === 'online-nick-input' || active.id === 'online-code-input')
+    ) {
+      const errEl = this.screenContainer.querySelector<HTMLElement>('#online-err-msg');
+      if (errEl) {
+        errEl.textContent = snapshot.errorMsg ?? '';
+        errEl.style.display = snapshot.errorMsg ? 'block' : 'none';
+      }
+      return;
+    }
+
+    this.renderOnlineLobbyScreen();
+  }
+
   public setTouchOptions(isTouchMode: boolean, autoAccel: boolean): void {
     this.isTouchMode = isTouchMode;
     this.autoAccel = autoAccel;
@@ -170,7 +215,11 @@ export class UIManager {
     this.closeStandaloneSettingsModal();
 
     const showQuickSettings =
-      state === 'TITLE' || state === 'SELECT_CHAR' || state === 'SELECT_TRACK' || state === 'PODIUM';
+      state === 'TITLE' ||
+      state === 'SELECT_CHAR' ||
+      state === 'SELECT_TRACK' ||
+      state === 'ONLINE_LOBBY' ||
+      state === 'PODIUM';
     this.settingsBtn.style.display = showQuickSettings ? 'flex' : 'none';
 
     if (state === 'TITLE') {
@@ -179,6 +228,8 @@ export class UIManager {
       this.renderCharSelectScreen();
     } else if (state === 'SELECT_TRACK') {
       this.renderTrackSelectScreen();
+    } else if (state === 'ONLINE_LOBBY') {
+      this.renderOnlineLobbyScreen();
     } else if (state === 'INTRO' || state === 'COUNTDOWN' || state === 'RACING') {
       this.renderRacingHud();
     } else if (state === 'PAUSED') {
@@ -201,14 +252,19 @@ export class UIManager {
         </div>
 
         <div class="title-actions">
-          <button class="candy-btn pink title-cta" id="btn-start-adventure">
-            开始冒险竞速 ▶
-          </button>
+          <div class="title-cta-row">
+            <button class="candy-btn pink title-cta" id="btn-start-adventure">
+              🏁 单人冒险竞速 ▶
+            </button>
+            <button class="candy-btn sky title-cta" id="btn-open-online">
+              🌐 好友联机对战
+            </button>
+          </div>
           <div class="title-feature-pills">
-            <span class="feature-pill">🐻 7 大吉伊卡哇图鉴主角</span>
-            <span class="feature-pill">💬 C/F 专属嘲讽气泡互动</span>
-            <span class="feature-pill">🗺️ 2000m+ 超长双立体赛道</span>
-            <span class="feature-pill">✨ 绘本柔和无光污染画质</span>
+            <span class="feature-pill">🐻 7 大漫画还原主角</span>
+            <span class="feature-pill">🌐 4 位房号零门槛联机</span>
+            <span class="feature-pill">💬 C/F 专属嘲讽气泡</span>
+            <span class="feature-pill">📱 手机 / 电脑跨端同玩</span>
           </div>
         </div>
       </div>
@@ -217,6 +273,275 @@ export class UIManager {
     this.screenContainer
       .querySelector('#btn-start-adventure')
       ?.addEventListener('click', () => this.callbacks.onStartFromTitle());
+    this.screenContainer
+      .querySelector('#btn-open-online')
+      ?.addEventListener('click', () => this.callbacks.onOpenOnlineLobby());
+  }
+
+  private renderOnlineLobbyScreen(): void {
+    const snap = this.lobbySnapshot;
+    const myChar = snap?.myChar ?? this.selectedChar;
+    const myName = snap?.myName ?? '吉伊车手';
+    const roomCode = snap?.roomCode ?? null;
+    const isHost = snap?.isHost ?? false;
+    const selectedTrack = snap?.selectedTrack ?? this.selectedTrack;
+    const status = snap?.status ?? 'disconnected';
+    const players = snap?.players ?? [];
+
+    const charChipsHtml = PLAYABLE_CHARACTER_IDS.map((id) => {
+      const c = CHARACTERS[id];
+      const active = id === myChar ? 'selected' : '';
+      return `
+        <button type="button" class="online-char-chip ${active}" data-ochar="${id}" style="--char-color:${c.uiColor}">
+          <span class="char-dot" style="background:${c.uiColor}"></span>
+          <span>${c.name}</span>
+        </button>
+      `;
+    }).join('');
+
+    if (!roomCode) {
+      const connecting = status === 'connecting';
+      this.screenContainer.innerHTML = `
+        <div class="select-char-screen online-lobby-screen">
+          <div class="select-panel online-panel">
+            <div class="panel-header">
+              <h2 class="panel-title">🌐 好友联机对战大厅</h2>
+              <span class="panel-step">PC / 手机跨端联机</span>
+            </div>
+
+            <div class="online-field">
+              <label class="online-label" for="online-nick-input">你的车手昵称</label>
+              <input
+                type="text"
+                id="online-nick-input"
+                class="online-input"
+                maxlength="10"
+                value="${escapeHtml(myName)}"
+                placeholder="输入昵称（最多10字）"
+              />
+            </div>
+
+            <div class="online-field">
+              <div class="online-label">先选一只出战小可爱</div>
+              <div class="online-char-grid">${charChipsHtml}</div>
+            </div>
+
+            <div class="online-entry-box">
+              <button type="button" class="candy-btn pink online-create-btn" id="btn-create-room" ${connecting ? 'disabled' : ''}>
+                ${connecting ? '⏳ 正在连接联机节点…' : '🏠 创建新房间（生成 4 位房号）'}
+              </button>
+
+              <div class="online-divider"><span>或者输入好友房间号</span></div>
+
+              <div class="online-join-row">
+                <input
+                  type="text"
+                  id="online-code-input"
+                  class="online-input online-code-input"
+                  inputmode="numeric"
+                  maxlength="6"
+                  value="${escapeHtml(this.joinCodeDraft)}"
+                  placeholder="输入 4 位房间号，如 4829"
+                />
+                <button type="button" class="candy-btn sky" id="btn-join-room" ${connecting ? 'disabled' : ''}>
+                  加入房间
+                </button>
+              </div>
+              <div class="online-err-msg" id="online-err-msg" style="display:${snap?.errorMsg ? 'block' : 'none'}">
+                ${escapeHtml(snap?.errorMsg ?? '')}
+              </div>
+            </div>
+
+            <div class="online-hint-tip">
+              💡 无需注册账号！房主创建房间后，把<strong>4 位房间号</strong>或<strong>邀请链接</strong>发给朋友即可同场飙车（空位自动用 AI 补满 8 车）。
+            </div>
+
+            <div class="panel-footer">
+              <button type="button" class="candy-btn cream" id="btn-online-back">← 返回标题</button>
+            </div>
+          </div>
+        </div>
+      `;
+
+      const nickInput = this.screenContainer.querySelector<HTMLInputElement>('#online-nick-input');
+      nickInput?.addEventListener('change', () => {
+        this.callbacks.onOnlineSetNickname(nickInput.value);
+      });
+      nickInput?.addEventListener('blur', () => {
+        this.callbacks.onOnlineSetNickname(nickInput.value);
+      });
+
+      const codeInput = this.screenContainer.querySelector<HTMLInputElement>('#online-code-input');
+      codeInput?.addEventListener('input', () => {
+        this.joinCodeDraft = codeInput.value.replace(/[^0-9A-Za-z]/g, '').toUpperCase().slice(0, 6);
+        codeInput.value = this.joinCodeDraft;
+      });
+      codeInput?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          if (nickInput) this.callbacks.onOnlineSetNickname(nickInput.value);
+          this.callbacks.onOnlineJoinRoom(codeInput.value);
+        }
+      });
+
+      this.screenContainer.querySelectorAll<HTMLButtonElement>('.online-char-chip').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.ochar as CharacterId;
+          this.selectedChar = id;
+          this.callbacks.onSelectCharacter(id);
+          this.renderOnlineLobbyScreen();
+        });
+      });
+
+      this.screenContainer.querySelector('#btn-create-room')?.addEventListener('click', () => {
+        if (nickInput) this.callbacks.onOnlineSetNickname(nickInput.value);
+        this.callbacks.onOnlineCreateRoom();
+      });
+      this.screenContainer.querySelector('#btn-join-room')?.addEventListener('click', () => {
+        if (nickInput) this.callbacks.onOnlineSetNickname(nickInput.value);
+        this.callbacks.onOnlineJoinRoom(codeInput?.value ?? this.joinCodeDraft);
+      });
+      this.screenContainer.querySelector('#btn-online-back')?.addEventListener('click', () => {
+        this.callbacks.onBackToTitle();
+      });
+      return;
+    }
+
+    // INSIDE A ROOM!
+    const statusLabel =
+      status === 'connected'
+        ? `🟢 已连接 · ${snap?.brokerName ?? '云端节点'}`
+        : status === 'connecting'
+          ? '🟡 正在连接联机节点…'
+          : '🔴 连接中断，请重新进房';
+
+    const rosterHtml = players
+      .map((p) => {
+        const c = CHARACTERS[p.characterId] ?? CHARACTERS.chiikawa;
+        const isMe = p.peerId === snap?.myPeerId;
+        return `
+          <div class="online-player-row ${isMe ? 'is-me' : ''}">
+            <div class="online-player-left">
+              <span class="char-dot" style="background:${c.uiColor}"></span>
+              <span class="online-player-name">
+                ${p.isHost ? '👑 ' : ''}${escapeHtml(p.name)}${isMe ? ' (你)' : ''}
+              </span>
+              <span class="online-player-char">${c.name}</span>
+            </div>
+            <span class="online-ready-pill ${p.ready ? 'ready' : ''}">
+              ${p.isHost ? '房主' : p.ready ? '已准备 ✓' : '挑车中…'}
+            </span>
+          </div>
+        `;
+      })
+      .join('');
+
+    const tracksHtml = TRACK_LIST.map((t) => {
+      const active = t.id === selectedTrack ? 'selected' : '';
+      return `
+        <button
+          type="button"
+          class="online-track-pill ${active}"
+          data-otrack="${t.id}"
+          ${isHost ? '' : 'disabled'}
+        >
+          <span>${t.theme === 'night_rainbow' ? '🌌' : '🌻'} ${t.name}</span>
+          <small>${t.lengthLabel}</small>
+        </button>
+      `;
+    }).join('');
+
+    const myEntry = players.find((p) => p.peerId === snap?.myPeerId);
+    const aiFillCount = Math.max(0, 8 - players.length);
+
+    this.screenContainer.innerHTML = `
+      <div class="select-char-screen online-lobby-screen">
+        <div class="select-panel online-panel">
+          <div class="online-room-banner">
+            <div>
+              <div class="online-room-label">房间号（发给好友即可加入）</div>
+              <div class="online-room-code">${escapeHtml(roomCode)}</div>
+            </div>
+            <div class="online-room-right">
+              <button type="button" class="candy-btn gold online-copy-btn" id="btn-copy-invite">
+                📋 复制邀请链接
+              </button>
+              <div class="online-status-line">${statusLabel}</div>
+            </div>
+          </div>
+
+          <div class="online-section-head">
+            <span>在线车手（${players.length} / 8 人）</span>
+            <span class="online-ai-badge">🤖 +${aiFillCount} 名 AI 补齐满编</span>
+          </div>
+          <div class="online-roster">${rosterHtml}</div>
+
+          <div class="online-field" style="margin-top:8px">
+            <div class="online-label">切换你的出战角色</div>
+            <div class="online-char-grid">${charChipsHtml}</div>
+          </div>
+
+          <div class="online-field" style="margin-top:8px">
+            <div class="online-label">比赛赛道${isHost ? '（房主可切换）' : '（由房主选择）'}</div>
+            <div class="online-track-row">${tracksHtml}</div>
+          </div>
+
+          <div class="panel-footer online-room-footer">
+            <button type="button" class="candy-btn cream" id="btn-leave-room">← 退出房间</button>
+            ${
+              isHost
+                ? `<button type="button" class="candy-btn pink" id="btn-host-start" ${status !== 'connected' ? 'disabled' : ''}>
+                    🏁 全员发车！
+                  </button>`
+                : `<button type="button" class="candy-btn ${myEntry?.ready ? 'sky' : 'pink'}" id="btn-guest-ready">
+                    ${myEntry?.ready ? '⏳ 等待房主发车（取消准备）' : '✅ 我已准备好'}
+                  </button>`
+            }
+          </div>
+        </div>
+      </div>
+    `;
+
+    const copyBtn = this.screenContainer.querySelector<HTMLButtonElement>('#btn-copy-invite');
+    copyBtn?.addEventListener('click', () => {
+      const inviteUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
+      const shareText = `快来一起玩《Chiikawa Kart 吉伊卡哇大冒险赛车》！房间号：${roomCode}，直接点链接加入：${inviteUrl}`;
+      navigator.clipboard?.writeText(inviteUrl).catch(() => {
+        window.prompt('复制下方链接发送给好友：', shareText);
+      });
+      copyBtn.textContent = '✅ 已复制链接！';
+      if (this.copyToastTimer !== null) window.clearTimeout(this.copyToastTimer);
+      this.copyToastTimer = window.setTimeout(() => {
+        copyBtn.textContent = '📋 复制邀请链接';
+      }, 1800);
+    });
+
+    this.screenContainer.querySelectorAll<HTMLButtonElement>('.online-char-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.ochar as CharacterId;
+        this.selectedChar = id;
+        this.callbacks.onSelectCharacter(id);
+      });
+    });
+
+    if (isHost) {
+      this.screenContainer.querySelectorAll<HTMLButtonElement>('.online-track-pill').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tid = btn.dataset.otrack as TrackId;
+          this.selectedTrack = tid;
+          this.callbacks.onSelectTrack(tid);
+        });
+      });
+    }
+
+    this.screenContainer.querySelector('#btn-leave-room')?.addEventListener('click', () => {
+      this.callbacks.onOnlineLeaveRoom();
+    });
+    this.screenContainer.querySelector('#btn-host-start')?.addEventListener('click', () => {
+      this.callbacks.onOnlineStartRace();
+    });
+    this.screenContainer.querySelector('#btn-guest-ready')?.addEventListener('click', () => {
+      this.callbacks.onOnlineToggleReady();
+    });
   }
 
   private renderCharSelectScreen(): void {
@@ -420,6 +745,11 @@ export class UIManager {
         </div>
 
         <div class="hud-top-right">
+          ${
+            this.onlineBadgeInfo
+              ? `<div class="hud-online-badge" id="hud-online-badge">🌐 房号 ${escapeHtml(this.onlineBadgeInfo.roomCode)} · ${this.onlineBadgeInfo.humanCount}人联机</div>`
+              : ''
+          }
           <div class="hud-pill hud-lap-pill">
             <span class="hud-pill-label">LAP</span>
             <span class="hud-pill-val" id="hud-lap-val">1/3</span>
@@ -742,16 +1072,21 @@ export class UIManager {
   }
 
   private renderPauseOverlay(): void {
+    const isOnline = Boolean(this.onlineBadgeInfo);
     const overlay = document.createElement('div');
     overlay.className = 'pause-overlay';
     overlay.innerHTML = `
       <div class="pause-card">
-        <h2>游戏暂停</h2>
+        <h2>${isOnline ? '联机菜单（赛况实时同步中）' : '游戏暂停'}</h2>
         ${this.buildSensitivityControlsHtml()}
         <div class="pause-btns">
           <button class="candy-btn pink" id="btn-resume">继续竞速 ▶</button>
-          <button class="candy-btn sky" id="btn-restart">重新开始本局</button>
-          <button class="candy-btn cream" id="btn-quit-tracks">更换赛道 / 角色</button>
+          ${
+            isOnline
+              ? `<button class="candy-btn cream" id="btn-quit-online">退出联机房间</button>`
+              : `<button class="candy-btn sky" id="btn-restart">重新开始本局</button>
+                 <button class="candy-btn cream" id="btn-quit-tracks">更换赛道 / 角色</button>`
+          }
         </div>
       </div>
     `;
@@ -761,6 +1096,9 @@ export class UIManager {
     overlay
       .querySelector('#btn-quit-tracks')
       ?.addEventListener('click', () => this.callbacks.onQuitToTrackSelect());
+    overlay
+      .querySelector('#btn-quit-online')
+      ?.addEventListener('click', () => this.callbacks.onOnlineLeaveRoom());
     this.screenContainer.appendChild(overlay);
   }
 
@@ -780,12 +1118,13 @@ export class UIManager {
     const rowsHtml = results
       .map((r) => {
         const crown = r.rank === 1 ? ICON_CROWN : '';
+        const tag = r.isPlayer ? ' (你)' : r.isRemoteHuman ? ' ★好友' : '';
         return `
-          <div class="result-row ${r.isPlayer ? 'is-player' : ''}">
+          <div class="result-row ${r.isPlayer ? 'is-player' : ''} ${r.isRemoteHuman ? 'is-friend' : ''}">
             <div class="result-rank">#${r.rank}</div>
             <div class="result-name">
               <span class="char-dot" style="background:${r.uiColor}"></span>
-              <span>${r.name}${r.isPlayer ? ' (你)' : ''}</span>
+              <span>${escapeHtml(r.name)}${tag}</span>
               ${crown}
             </div>
             <div class="result-time">${r.finished ? this.formatTime(r.totalTime) : '竞速中'}</div>
@@ -827,9 +1166,17 @@ export class UIManager {
           </div>
 
           <div class="results-actions">
-            <button class="candy-btn pink" id="btn-play-again">再来一局</button>
-            <button class="candy-btn sky" id="btn-change-track">更换赛道</button>
-            <button class="candy-btn cream" id="btn-change-char">重选角色</button>
+            ${
+              this.onlineBadgeInfo
+                ? this.onlineBadgeInfo.isHost
+                  ? `<button class="candy-btn pink" id="btn-online-rematch">🔄 返回房间再来一局</button>
+                     <button class="candy-btn cream" id="btn-online-exit">退出联机房间</button>`
+                  : `<button class="candy-btn sky" id="btn-online-wait" disabled>⏳ 等待房主开启下一局…</button>
+                     <button class="candy-btn cream" id="btn-online-exit">退出联机房间</button>`
+                : `<button class="candy-btn pink" id="btn-play-again">再来一局</button>
+                   <button class="candy-btn sky" id="btn-change-track">更换赛道</button>
+                   <button class="candy-btn cream" id="btn-change-char">重选角色</button>`
+            }
           </div>
         </div>
       </div>
@@ -844,6 +1191,12 @@ export class UIManager {
     this.screenContainer
       .querySelector('#btn-change-char')
       ?.addEventListener('click', () => this.callbacks.onBackToCharSelect());
+    this.screenContainer
+      .querySelector('#btn-online-rematch')
+      ?.addEventListener('click', () => this.callbacks.onOnlineReturnToLobby());
+    this.screenContainer
+      .querySelector('#btn-online-exit')
+      ?.addEventListener('click', () => this.callbacks.onOnlineLeaveRoom());
   }
 
   public updateHud(
@@ -1013,15 +1366,24 @@ export class UIManager {
     ctx.fillStyle = '#FFE047';
     ctx.fillRect(startPt.x - 4, startPt.y - 2, 8, 4);
 
-    // Draw AI dots first, then player dot on top!
-    const sorted = [...racers].sort((a, b) => (a.isPlayer ? 1 : b.isPlayer ? -1 : 0));
+    // Draw AI dots first, remote human friends next, then local player dot on top!
+    const layer = (r: { isPlayer: boolean; isRemoteHuman?: boolean }) =>
+      r.isPlayer ? 2 : r.isRemoteHuman ? 1 : 0;
+    const sorted = [...racers].sort((a, b) => layer(a) - layer(b));
     for (const r of sorted) {
       const p = toPx(r.x, r.z);
+      if (r.isRemoteHuman) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 7.6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#FFE055';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
       ctx.beginPath();
-      ctx.arc(p.x, p.y, r.isPlayer ? 6.2 : 4.2, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, r.isPlayer ? 6.2 : r.isRemoteHuman ? 5.2 : 4.0, 0, Math.PI * 2);
       ctx.fillStyle = r.color;
       ctx.fill();
-      ctx.lineWidth = r.isPlayer ? 2.5 : 1.5;
+      ctx.lineWidth = r.isPlayer ? 2.5 : 1.6;
       ctx.strokeStyle = '#FFFFFF';
       ctx.stroke();
     }
@@ -1041,4 +1403,12 @@ export class UIManager {
     if (rank === 3) return 'rd';
     return 'th';
   }
+}
+
+function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }

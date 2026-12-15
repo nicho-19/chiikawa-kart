@@ -129,7 +129,7 @@ export class ShowcaseScene {
     this.turntable.add(this.currentKart.root);
     this.turntable.rotation.y = 0.32;
     this.popProgress = 0;
-    this.previewTauntTimer = 1.45;
+    this.previewTauntTimer = 0.95;
 
     const mat = this.ringMesh.material as THREE.MeshStandardMaterial;
     mat.color.set(cfg.uiColor);
@@ -156,9 +156,8 @@ export class ShowcaseScene {
       }
 
       const isTaunting = this.previewTauntTimer > 0;
-      this.currentKart.character.setExpression(
-        isTaunting ? 'taunt' : Math.sin(elapsed * 1.4) > 0.25 ? 'win' : 'normal'
-      );
+      // Show the iconic faithful manga 'normal' face on the turntable (only briefly animating 'taunt' on click)
+      this.currentKart.character.setExpression(isTaunting ? 'taunt' : 'normal');
       this.currentKart.character.updateAnimation({
         dt,
         elapsed,
@@ -168,7 +167,7 @@ export class ShowcaseScene {
         isCheering: false,
         isHit: false,
         isTaunting,
-        tauntProgress: isTaunting ? 1 - this.previewTauntTimer / 1.45 : 0,
+        tauntProgress: isTaunting ? 1 - this.previewTauntTimer / 0.95 : 0,
       });
     }
   }

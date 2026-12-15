@@ -18,6 +18,7 @@ export interface KartVisualRig {
   trailAnchor: THREE.Group;
   rescueCloudGroup: THREE.Group;
   showComicBubble: (text: string, accentColor: string, duration?: number) => void;
+  setPlayerNameTag: (name: string, accentColor: string, isHost?: boolean) => void;
   updateBubble: (dt: number) => void;
   setInvincibleVisual: (active: boolean, elapsed: number) => void;
   setOpacityBlink: (blinking: boolean, elapsed: number) => void;
@@ -467,6 +468,57 @@ export function buildKartVisual(characterId: CharacterId): KartVisualRig {
   bubbleSprite.renderOrder = 20;
   root.add(bubbleSprite);
 
+  // 7b. Floating 3D Player Nameplate Sprite (used for online human friends!)
+  const nameTagMat = new THREE.SpriteMaterial({
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+  });
+  const nameTagSprite = new THREE.Sprite(nameTagMat);
+  nameTagSprite.position.set(0, 2.38, 0);
+  nameTagSprite.scale.set(2.3, 0.56, 1);
+  nameTagSprite.visible = false;
+  nameTagSprite.renderOrder = 15;
+  root.add(nameTagSprite);
+
+  const setPlayerNameTag = (name: string, accentColor: string, isHost = false) => {
+    const c = document.createElement('canvas');
+    c.width = 384;
+    c.height = 96;
+    const ctx = c.getContext('2d')!;
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    const label = `${isHost ? '👑 ' : '★ '}${name}`;
+    ctx.font = '900 34px "Rounded Mplus 1c", "PingFang SC", "Microsoft YaHei", sans-serif';
+    const textW = Math.min(320, Math.ceil(ctx.measureText(label).width));
+    const pillW = Math.max(150, textW + 46);
+    const pillH = 62;
+    const px = (c.width - pillW) * 0.5;
+    const py = (c.height - pillH) * 0.5;
+    const r = pillH * 0.5;
+
+    ctx.fillStyle = 'rgba(255, 253, 249, 0.94)';
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, pillH, r);
+    ctx.fill();
+
+    ctx.strokeStyle = accentColor;
+    ctx.lineWidth = 6;
+    ctx.stroke();
+
+    ctx.fillStyle = '#3C2A3E';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, c.width * 0.5, c.height * 0.5 + 2, 320);
+
+    const tagTex = new THREE.CanvasTexture(c);
+    tagTex.colorSpace = THREE.SRGBColorSpace;
+    tagTex.needsUpdate = true;
+    nameTagMat.map = tagTex;
+    nameTagMat.needsUpdate = true;
+    nameTagSprite.visible = true;
+  };
+
   let bubbleTimer = 0;
   let bubbleDuration = 1.4;
 
@@ -533,6 +585,7 @@ export function buildKartVisual(characterId: CharacterId): KartVisualRig {
     trailAnchor,
     rescueCloudGroup,
     showComicBubble,
+    setPlayerNameTag,
     updateBubble,
     setInvincibleVisual,
     setOpacityBlink,

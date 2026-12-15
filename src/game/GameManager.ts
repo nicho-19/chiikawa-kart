@@ -8,6 +8,7 @@ import { detectMobileDevice, GameRenderer, QualityPreset } from '../engine/Rende
 import { AIController } from '../entities/AIController';
 import { KartController, KartEvents } from '../entities/KartController';
 import { ItemEvents, ItemSystem } from '../items/ItemSystem';
+import { MultiplayerManager, RaceGridSlot, RaceStartPayload } from '../net/MultiplayerManager';
 import { PodiumScene } from '../scenes/PodiumScene';
 import { ShowcaseScene } from '../scenes/ShowcaseScene';
 import { TrackSceneBuilder } from '../track/TrackBuilder';
@@ -28,6 +29,7 @@ export class GameManager {
   private readonly audio: AudioEngine;
   private readonly ui: UIManager;
   private readonly ai = new AIController();
+  private readonly multiplayer: MultiplayerManager;
 
   private readonly showcaseScene: ShowcaseScene;
   private readonly podiumScene: PodiumScene;
@@ -39,7 +41,9 @@ export class GameManager {
   private particles: ParticleSystem | null = null;
   private itemSystem: ItemSystem | null = null;
   private karts: KartController[] = [];
+  private kartsByPeerId = new Map<string, KartController>();
   private playerKart: KartController | null = null;
+  private isOnlineRace = false;
 
   // Game flow state
   private state: GameState = 'TITLE';
@@ -83,16 +87,81 @@ export class GameManager {
     this.showcaseScene = new ShowcaseScene(this.renderer);
     this.podiumScene = new PodiumScene(this.renderer);
 
+    this.multiplayer = new MultiplayerManager({
+      onLobbyUpdated: (snap) => {
+        this.ui.updateOnlineLobby(snap);
+        if (this.isOnlineRace && snap.roomCode) {
+          this.ui.setOnlineBadge({
+            roomCode: snap.roomCode,
+            humanCount: Math.max(1, snap.players.length),
+            isHost: snap.isHost,
+          });
+        }
+      },
+      onRaceStarted: (payload) => {
+        this.audio.playUiClick();
+        this.startOnlineRace(payload);
+      },
+      onRemoteKartState: (snap) => {
+        const kart = this.kartsByPeerId.get(snap.peerId);
+        if (kart && kart.isRemote) {
+          kart.applyRemoteSnapshot(snap);
+        }
+      },
+      onRemoteTaunt: (peerId, text) => {
+        const kart = this.kartsByPeerId.get(peerId);
+        if (kart && this.particles) {
+          kart.triggerRemoteTauntVisual(text, this.particles);
+          if (this.playerKart && kart.position.distanceTo(this.playerKart.position) < 34) {
+            this.audio.playTaunt(kart.config.tauntVoice, false);
+          }
+        }
+      },
+      onRemoteHit: (targetPeerId, kind) => {
+        if (
+          targetPeerId === this.multiplayer.myPeerId &&
+          this.playerKart &&
+          (this.state === 'RACING' || this.state === 'PAUSED')
+        ) {
+          this.playerKart.applyHit(kind, this.makeKartEvents());
+          if (this.particles) {
+            this.particles.emitStarBurst(
+              this.playerKart.position.clone().add(new THREE.Vector3(0, 1.2, 0)),
+              20
+            );
+          }
+        }
+      },
+      onRemoteItemVisual: (peerId, item, forwardThrow) => {
+        const kart = this.kartsByPeerId.get(peerId);
+        if (kart && this.itemSystem && this.particles) {
+          this.itemSystem.spawnRemoteItem(kart, item, forwardThrow, this.karts, this.particles);
+        }
+      },
+      onReturnToLobby: () => {
+        this.enterOnlineLobby();
+      },
+    });
+
     this.ui = new UIManager({
       onStartFromTitle: () => {
         this.audio.playUiClick();
+        this.isOnlineRace = false;
+        this.ui.setOnlineBadge(null);
         this.enterCharSelect();
+      },
+      onOpenOnlineLobby: () => {
+        this.audio.playUiClick();
+        this.enterOnlineLobby();
       },
       onSelectCharacter: (id) => {
         this.audio.playUiClick();
         this.audio.playTaunt(CHARACTERS[id].tauntVoice, false);
         this.selectedChar = id;
         this.showcaseScene.setCharacter(id);
+        if (this.state === 'ONLINE_LOBBY') {
+          this.multiplayer.setCharacter(id);
+        }
       },
       onConfirmCharacter: () => {
         this.audio.playUiClick();
@@ -100,14 +169,24 @@ export class GameManager {
       },
       onBackToTitle: () => {
         this.audio.playUiClick();
+        if (this.multiplayer.getRoomCode()) {
+          this.multiplayer.leaveRoom();
+        }
+        this.isOnlineRace = false;
+        this.ui.setOnlineBadge(null);
         this.enterTitleDemo();
       },
       onSelectTrack: (id) => {
         this.audio.playUiClick();
         this.selectedTrack = id;
+        if (this.state === 'ONLINE_LOBBY') {
+          this.multiplayer.setTrack(id);
+        }
       },
       onStartRace: () => {
         this.audio.playUiClick();
+        this.isOnlineRace = false;
+        this.ui.setOnlineBadge(null);
         this.startNewRace();
       },
       onBackToCharSelect: () => {
@@ -129,6 +208,44 @@ export class GameManager {
       onToggleMute: () => {
         this.audio.unlock();
         return this.audio.toggleMute();
+      },
+      onOnlineSetNickname: (name) => {
+        this.multiplayer.setNickname(name);
+      },
+      onOnlineCreateRoom: () => {
+        this.audio.playUiClick();
+        void this.multiplayer.createRoom(this.selectedChar, this.selectedTrack);
+      },
+      onOnlineJoinRoom: (code) => {
+        this.audio.playUiClick();
+        void this.multiplayer.joinRoom(code, this.selectedChar);
+      },
+      onOnlineLeaveRoom: () => {
+        this.audio.playUiClick();
+        this.multiplayer.leaveRoom();
+        this.isOnlineRace = false;
+        this.ui.setOnlineBadge(null);
+        if (this.state === 'ONLINE_LOBBY') {
+          this.ui.updateOnlineLobby(this.multiplayer.getSnapshot());
+        } else {
+          this.enterTitleDemo();
+        }
+      },
+      onOnlineToggleReady: () => {
+        this.audio.playUiClick();
+        this.multiplayer.toggleReady();
+      },
+      onOnlineStartRace: () => {
+        this.audio.playUiClick();
+        const payload = this.multiplayer.hostStartRace();
+        if (payload) {
+          this.startOnlineRace(payload);
+        }
+      },
+      onOnlineReturnToLobby: () => {
+        this.audio.playUiClick();
+        this.multiplayer.hostReturnToLobby();
+        this.enterOnlineLobby();
       },
       onVirtualKey: (code, pressed) => {
         this.audio.unlock();
@@ -174,7 +291,15 @@ export class GameManager {
 
     this.bindEvents();
     this.exposeDebugHook();
-    this.enterTitleDemo();
+
+    // Auto-open Online Lobby & join room when opened via a shared invite link (?room=XXXX)!
+    const urlRoom = new URLSearchParams(window.location.search).get('room');
+    if (urlRoom && urlRoom.trim().length >= 4) {
+      this.enterOnlineLobby();
+      void this.multiplayer.joinRoom(urlRoom.trim(), this.selectedChar);
+    } else {
+      this.enterTitleDemo();
+    }
     this.loop(performance.now());
   }
 
@@ -237,7 +362,11 @@ export class GameManager {
     this.showcaseScene.setPortraitLayout(portrait);
     this.podiumScene.setPortraitLayout(portrait);
 
-    if (this.state === 'SELECT_CHAR' || this.state === 'SELECT_TRACK') {
+    if (
+      this.state === 'SELECT_CHAR' ||
+      this.state === 'SELECT_TRACK' ||
+      this.state === 'ONLINE_LOBBY'
+    ) {
       if (portrait) {
         // Center character in the upper half of portrait viewport above the bottom drawer
         this.cameraCtrl.setFixedView(
@@ -314,9 +443,14 @@ export class GameManager {
     };
   }
 
-  private buildRaceWorld(trackId: TrackId, isTitleDemo: boolean): void {
+  private buildRaceWorld(
+    trackId: TrackId,
+    isTitleDemo: boolean,
+    onlineGrid?: RaceGridSlot[]
+  ): void {
     const cfg = TRACKS[trackId];
     this.loadedTrackId = trackId;
+    this.kartsByPeerId.clear();
 
     this.raceScene = new THREE.Scene();
     this.raceScene.fog = new THREE.Fog(cfg.fogColor, cfg.fogNear, cfg.fogFar);
@@ -340,19 +474,41 @@ export class GameManager {
     this.itemSystem = new ItemSystem(this.spline);
     this.raceScene.add(this.itemSystem.group);
 
-    // Spawn 6 unique Chiikawa-world racers (player starts in grid slot 5 / mid-pack for exciting overtakes, or slot 0..5)
-    const roster: CharacterId[] = [
-      ...ALL_CHARACTER_IDS.filter((id) => id !== this.selectedChar),
-      this.selectedChar,
-    ];
+    if (onlineGrid && onlineGrid.length > 0) {
+      const myPeerId = this.multiplayer.myPeerId;
+      const isHost = this.multiplayer.getIsHost();
 
-    this.karts = roster.map((charId, idx) => {
-      const isPlayer = !isTitleDemo && charId === this.selectedChar;
-      const kart = new KartController(`kart_${idx}_${charId}`, charId, isPlayer);
-      kart.placeOnStartGrid(this.spline!, idx, roster.length);
-      this.raceScene!.add(kart.visual.root);
-      return kart;
-    });
+      this.karts = onlineGrid.map((slot, idx) => {
+        const isLocalHuman = slot.kind === 'human' && slot.peerId === myPeerId;
+        const isRemoteHuman = slot.kind === 'human' && slot.peerId !== myPeerId;
+        const isRemoteAi = slot.kind === 'ai' && !isHost;
+        const kart = new KartController(`kart_${idx}_${slot.peerId}`, slot.characterId, isLocalHuman, {
+          isRemote: isRemoteHuman || isRemoteAi,
+          isRemoteHuman,
+          peerId: slot.peerId,
+          displayName: slot.name,
+          isHostTag: slot.kind === 'human' && slot.slotIndex === 0,
+        });
+        kart.placeOnStartGrid(this.spline!, idx, onlineGrid.length);
+        this.raceScene!.add(kart.visual.root);
+        this.kartsByPeerId.set(slot.peerId, kart);
+        return kart;
+      });
+    } else {
+      // Spawn all 8 Chiikawa-world racers for solo racing / title demo
+      const roster: CharacterId[] = [
+        ...ALL_CHARACTER_IDS.filter((id) => id !== this.selectedChar),
+        this.selectedChar,
+      ];
+
+      this.karts = roster.map((charId, idx) => {
+        const isPlayer = !isTitleDemo && charId === this.selectedChar;
+        const kart = new KartController(`kart_${idx}_${charId}`, charId, isPlayer);
+        kart.placeOnStartGrid(this.spline!, idx, roster.length);
+        this.raceScene!.add(kart.visual.root);
+        return kart;
+      });
+    }
 
     this.playerKart = isTitleDemo ? null : this.karts.find((k) => k.isPlayer) ?? null;
     if (this.playerKart) {
@@ -415,7 +571,59 @@ export class GameManager {
     this.audio.setBgmTheme('title');
   }
 
+  private enterOnlineLobby(): void {
+    this.state = 'ONLINE_LOBBY';
+    this.stateTimer = 0;
+    this.isOnlineRace = false;
+    this.multiplayer.setLocalRaceState(false);
+    this.ui.setOnlineBadge(null);
+    this.showcaseScene.setCharacter(this.selectedChar);
+    this.renderer.configurePost({ bloomStrength: 0.1, bloomThreshold: 1.25, exposure: 1.02 });
+    this.renderer.setSceneAndCamera(this.showcaseScene.scene, this.cameraCtrl.camera);
+    this.applyResponsiveStageCamera();
+    this.ui.updateOnlineLobby(this.multiplayer.getSnapshot());
+    this.ui.setState('ONLINE_LOBBY', {
+      selectedChar: this.selectedChar,
+      selectedTrack: this.selectedTrack,
+    });
+    this.audio.updateEngine(false, 0, false, 0, false, 0.016);
+    this.audio.setBgmTheme('title');
+  }
+
+  private startOnlineRace(payload: RaceStartPayload): void {
+    this.isOnlineRace = true;
+    this.selectedTrack = payload.trackId;
+    const roomCode = this.multiplayer.getRoomCode();
+    if (roomCode) {
+      this.ui.setOnlineBadge({
+        roomCode,
+        humanCount: payload.gridSlots.filter((s) => s.kind === 'human').length,
+        isHost: this.multiplayer.getIsHost(),
+      });
+    }
+
+    this.buildRaceWorld(payload.trackId, false, payload.gridSlots);
+    this.state = 'INTRO';
+    this.stateTimer = 0;
+    this.raceTime = 0;
+    this.lastCountdownStep = 4;
+    this.goBannerTimer = 0;
+    this.finishConfettiAcc = 0;
+    this.prevDriftDown = false;
+    this.prevItemDown = false;
+    this.prevTauntDown = false;
+    this.touchSteerAxis = 0;
+
+    this.trackBuilder?.setStartLightStage(0);
+    this.ui.setState('INTRO');
+
+    const cfg = TRACKS[payload.trackId];
+    this.audio.setBgmTheme(cfg.theme === 'night_rainbow' ? 'rainbow' : 'meadow');
+  }
+
   private startNewRace(): void {
+    this.isOnlineRace = false;
+    this.ui.setOnlineBadge(null);
     this.buildRaceWorld(this.selectedTrack, false);
     this.state = 'INTRO';
     this.stateTimer = 0;
@@ -485,8 +693,9 @@ export class GameManager {
       return {
         kartId: k.id,
         characterId: k.characterId,
-        name: k.config.name,
+        name: k.displayName,
         isPlayer: k.isPlayer,
+        isRemoteHuman: k.isRemoteHuman,
         rank: idx + 1,
         finished: true,
         totalTime,
@@ -535,6 +744,9 @@ export class GameManager {
         if (kart.isPlayer) this.audio.playHit();
       },
       onTaunt: (kart, styleBonus) => {
+        if (kart.isPlayer && this.isOnlineRace) {
+          this.multiplayer.broadcastTaunt(kart.config.tauntText);
+        }
         if (
           kart.isPlayer ||
           (this.playerKart && kart.position.distanceTo(this.playerKart.position) < 26)
@@ -573,12 +785,20 @@ export class GameManager {
       onItemLocked: (kart) => {
         if (kart.isPlayer) this.audio.playItemLocked();
       },
-      onItemUsed: (kart, item) => {
+      onItemUsed: (kart, item, forwardThrow) => {
         if (!kart.isPlayer) return;
+        if (this.isOnlineRace) {
+          this.multiplayer.broadcastItemUsed(item, Boolean(forwardThrow));
+        }
         if (item === 'invincible_star') {
           this.audio.playBoost(true);
         } else if (item !== 'pudding') {
           this.audio.playItemThrow();
+        }
+      },
+      onRemoteHit: (target, kind) => {
+        if (this.isOnlineRace && target.peerId) {
+          this.multiplayer.broadcastHitTarget(target.peerId, kind);
         }
       },
       onShieldBlock: (kart) => {
@@ -635,6 +855,7 @@ export class GameManager {
         z: k.position.z,
         color: k.config.uiColor,
         isPlayer: k.isPlayer,
+        isRemoteHuman: k.isRemoteHuman,
         rank: k.rank,
       })),
     };
@@ -648,7 +869,11 @@ export class GameManager {
 
     if (this.state === 'TITLE') {
       this.stepTitleDemo(dt);
-    } else if (this.state === 'SELECT_CHAR' || this.state === 'SELECT_TRACK') {
+    } else if (
+      this.state === 'SELECT_CHAR' ||
+      this.state === 'SELECT_TRACK' ||
+      this.state === 'ONLINE_LOBBY'
+    ) {
       this.showcaseScene.update(dt, this.elapsed);
       const sx = window.innerWidth < window.innerHeight ? 0 : -2;
       this.renderer.updateShadowFocus(new THREE.Vector3(sx, 0, 0));
@@ -657,7 +882,10 @@ export class GameManager {
     } else if (this.state === 'COUNTDOWN') {
       this.stepCountdown(dt);
     } else if (this.state === 'RACING') {
-      this.stepRacing(dt);
+      this.stepRacing(dt, false);
+    } else if (this.state === 'PAUSED' && this.isOnlineRace) {
+      // Keep live multiplayer simulation running smoothly while settings overlay is open!
+      this.stepRacing(dt, true);
     } else if (this.state === 'FINISHED') {
       this.stepFinished(dt);
     } else if (this.state === 'PODIUM') {
@@ -788,7 +1016,7 @@ export class GameManager {
     }
   }
 
-  private stepRacing(dt: number): void {
+  private stepRacing(dt: number, menuOpen = false): void {
     if (!this.spline || !this.trackBuilder || !this.particles || !this.itemSystem || !this.playerKart) {
       return;
     }
@@ -798,11 +1026,30 @@ export class GameManager {
 
     this.trackBuilder.update(dt, this.elapsed);
 
-    const playerInput = this.readPlayerInput();
+    const playerInput: InputState = menuOpen
+      ? {
+          forward: false,
+          backward: false,
+          left: false,
+          right: false,
+          steerAxis: 0,
+          drift: false,
+          driftJustPressed: false,
+          item: false,
+          itemJustPressed: false,
+          itemJustReleased: false,
+          tauntJustPressed: false,
+        }
+      : this.readPlayerInput();
     const kartEvents = this.makeKartEvents();
     const itemEvents = this.makeItemEvents();
+    const nowMs = Date.now();
+    const hostAiStates: Array<{
+      peerId: string;
+      snap: ReturnType<KartController['getNetworkSnapshot']>;
+    }> = [];
 
-    // Update all karts (player + 5 AI)
+    // Update all karts (local player + remote friends + AI rivals)
     for (const k of this.karts) {
       if (k.isPlayer) {
         this.itemSystem.handleKartItemInput(
@@ -826,6 +1073,35 @@ export class GameManager {
           1.0,
           this.karts
         );
+        if (this.isOnlineRace) {
+          this.multiplayer.maybeBroadcastLocalKart(dt, k.getNetworkSnapshot());
+        }
+      } else if (k.isRemote) {
+        if (!k.isRemoteHuman && k.isRemoteStale(nowMs, 1600)) {
+          // Graceful local AI coasting fallback if Host AI packets pause briefly
+          const { input, speedMultiplier } = this.ai.computeInput(
+            k,
+            this.karts,
+            this.playerKart,
+            this.spline,
+            this.itemSystem,
+            dt,
+            false
+          );
+          k.update(
+            dt,
+            this.elapsed,
+            this.raceTime,
+            input,
+            this.spline,
+            this.particles,
+            kartEvents,
+            speedMultiplier,
+            this.karts
+          );
+        } else {
+          k.stepRemoteInterpolation(dt, this.elapsed, this.spline, this.particles);
+        }
       } else {
         const { input, speedMultiplier } = this.ai.computeInput(
           k,
@@ -857,7 +1133,14 @@ export class GameManager {
           speedMultiplier,
           this.karts
         );
+        if (this.isOnlineRace && this.multiplayer.getIsHost() && k.peerId) {
+          hostAiStates.push({ peerId: k.peerId, snap: k.getNetworkSnapshot() });
+        }
       }
+    }
+
+    if (this.isOnlineRace && this.multiplayer.getIsHost() && hostAiStates.length > 0) {
+      this.multiplayer.maybeBroadcastAiBatch(dt, hostAiStates);
     }
 
     this.itemSystem.update(dt, this.elapsed, this.karts, this.particles, kartEvents, itemEvents);
@@ -920,9 +1203,13 @@ export class GameManager {
     this.raceTime += dt;
     this.trackBuilder.update(dt, this.elapsed);
 
-    // Let AI coast the player's kart smoothly while the celebration camera orbits!
+    // Let AI coast the player's kart smoothly while the celebration camera orbits (and keep syncing remote friends!)
     const noEvents: KartEvents = {};
     for (const k of this.karts) {
+      if (k.isRemote) {
+        k.stepRemoteInterpolation(dt, this.elapsed, this.spline, this.particles);
+        continue;
+      }
       const { input, speedMultiplier } = this.ai.computeInput(
         k,
         this.karts,
@@ -942,6 +1229,9 @@ export class GameManager {
         noEvents,
         k.isPlayer ? 0.62 : speedMultiplier
       );
+      if (k.isPlayer && this.isOnlineRace) {
+        this.multiplayer.maybeBroadcastLocalKart(dt, k.getNetworkSnapshot());
+      }
     }
 
     // Celebratory finish-line confetti shower!
@@ -1009,6 +1299,7 @@ export class GameManager {
         selectedChar: this.selectedChar,
         selectedTrack: this.selectedTrack,
         raceTime: this.raceTime,
+        online: this.multiplayer.getSnapshot(),
         player: this.playerKart
           ? {
               rank: this.playerKart.rank,

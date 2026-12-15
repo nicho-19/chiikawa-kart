@@ -10,7 +10,8 @@ export interface ItemEvents {
   onBoxPickup?: (kart: KartController) => void;
   onRouletteTick?: (kart: KartController) => void;
   onItemLocked?: (kart: KartController, item: ItemType) => void;
-  onItemUsed?: (kart: KartController, item: ItemType) => void;
+  onItemUsed?: (kart: KartController, item: ItemType, forwardThrow?: boolean) => void;
+  onRemoteHit?: (target: KartController, kind: 'spin' | 'launch') => void;
   onShieldBlock?: (kart: KartController) => void;
   onShellBounce?: (pos: THREE.Vector3) => void;
   onChimeraExplode?: (pos: THREE.Vector3) => void;
@@ -150,6 +151,32 @@ export class ItemSystem {
     return this.activeItems.map((it) => ({ position: it.position, type: it.type }));
   }
 
+  public spawnRemoteItem(
+    kart: KartController,
+    item: ItemType,
+    forwardThrow: boolean,
+    karts: KartController[],
+    particles: ParticleSystem
+  ): void {
+    if (item === 'pudding') {
+      particles.emitStarBurst(kart.position.clone().add(new THREE.Vector3(0, 1.1, 0)), 18, [
+        '#FFE066',
+        '#FFAA33',
+        '#FFF8CC',
+      ]);
+    } else if (item === 'invincible_star') {
+      particles.emitStarBurst(kart.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 24);
+    } else if (item === 'banana') {
+      this.spawnBanana(kart, forwardThrow);
+    } else if (item === 'green_shell') {
+      this.spawnGreenShell(kart);
+    } else if (item === 'red_star') {
+      this.spawnRedStar(kart, karts);
+    } else if (item === 'chimera') {
+      this.spawnChimera(kart, karts);
+    }
+  }
+
   public handleKartItemInput(
     kart: KartController,
     justPressed: boolean,
@@ -214,7 +241,7 @@ export class ItemSystem {
       } else if (item === 'red_star') {
         this.spawnRedStar(kart, karts);
       }
-      itemEvents.onItemUsed?.(kart, item);
+      itemEvents.onItemUsed?.(kart, item, holdingForward);
     }
   }
 
@@ -265,7 +292,7 @@ export class ItemSystem {
           particles.emitStarBurst(box.position, 22, ['#FF80D0', '#60F0FF', '#FFE666', '#B094FF']);
           itemEvents.onBoxPickup?.(kart);
 
-          if (!kart.currentItem && kart.rouletteTimer <= 0) {
+          if (!kart.isRemoteHuman && !kart.currentItem && kart.rouletteTimer <= 0) {
             kart.pendingItem = this.rollWeightedItem(kart.rank, karts.length);
             kart.rouletteTimer = 1.45;
             kart.rouletteDisplayItem = ALL_ITEMS[Math.floor(Math.random() * ALL_ITEMS.length)];
@@ -307,10 +334,12 @@ export class ItemSystem {
           if (a.invincibleTimer > 0 && b.invincibleTimer <= 0) {
             if (b.applyHit('launch', kartEvents)) {
               particles.emitStarBurst(b.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 22);
+              if (a.isPlayer && b.isRemoteHuman) itemEvents.onRemoteHit?.(b, 'launch');
             }
           } else if (b.invincibleTimer > 0 && a.invincibleTimer <= 0) {
             if (a.applyHit('launch', kartEvents)) {
               particles.emitStarBurst(a.position.clone().add(new THREE.Vector3(0, 1.2, 0)), 22);
+              if (b.isPlayer && a.isRemoteHuman) itemEvents.onRemoteHit?.(a, 'launch');
             }
           } else {
             // Soft elastic bumper push between karts!
@@ -318,8 +347,8 @@ export class ItemSystem {
             push.y = 0;
             if (push.lengthSq() > 0.0001) {
               push.normalize().multiplyScalar(0.18);
-              a.position.add(push);
-              b.position.sub(push);
+              if (!a.isRemote) a.position.add(push);
+              if (!b.isRemote) b.position.sub(push);
             }
           }
         }
@@ -383,6 +412,10 @@ export class ItemSystem {
           if (dx * dx + dy * dy + dz * dz < 1.95 * 1.95) {
             const hitKind = it.type === 'banana' ? 'spin' : 'launch';
             kart.applyHit(hitKind, kartEvents);
+            const ownerKart = karts.find((k) => k.id === it.ownerId);
+            if (ownerKart?.isPlayer && kart.isRemoteHuman) {
+              itemEvents.onRemoteHit?.(kart, hitKind);
+            }
             particles.emitStarBurst(
               it.position,
               20,
@@ -587,9 +620,13 @@ export class ItemSystem {
         particles.emitExplosion(leader.position.clone().add(new THREE.Vector3(0, 1.2, 0)), '#6C8CFF');
         itemEvents.onChimeraExplode?.(leader.position);
         // AoE blast knocks everyone within 7.5m!
+        const ownerKart = karts.find((k) => k.id === it.ownerId);
         for (const k of karts) {
           if (k.position.distanceTo(leader.position) < 7.5) {
             k.applyHit('launch', kartEvents);
+            if (ownerKart?.isPlayer && k.isRemoteHuman) {
+              itemEvents.onRemoteHit?.(k, 'launch');
+            }
           }
         }
         return true;

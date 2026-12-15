@@ -3,6 +3,7 @@ import { CHARACTERS } from '../data/characters';
 import { ParticleSystem } from '../engine/ParticleSystem';
 import { TrackSpline } from '../track/TrackSpline';
 import { CharacterConfig, CharacterId, ExpressionType, InputState, ItemType } from '../types/game';
+import type { RemoteKartSnapshot } from '../net/MultiplayerManager';
 import { buildKartVisual, KartVisualRig } from './KartBuilder';
 
 export interface KartEvents {
@@ -26,7 +27,20 @@ export class KartController {
   public readonly characterId: CharacterId;
   public readonly config: CharacterConfig;
   public readonly isPlayer: boolean;
+  public readonly isRemote: boolean;
+  public readonly isRemoteHuman: boolean;
+  public readonly peerId: string | null;
+  public displayName: string;
   public readonly visual: KartVisualRig;
+
+  // Remote multiplayer interpolation target state
+  private remoteTargetPos = new THREE.Vector3();
+  private remoteTargetHeading = 0;
+  private remoteTargetSpeed = 0;
+  private remoteTargetSteer = 0;
+  private remoteLastUpdateMs = 0;
+  private remoteExpr: ExpressionType = 'normal';
+  private remoteHasSnapshot = false;
 
   // Spatial physics state
   public position = new THREE.Vector3();
@@ -119,12 +133,30 @@ export class KartController {
   private readonly tmpWorldPos = new THREE.Vector3();
   private readonly tmpBackDir = new THREE.Vector3();
 
-  constructor(id: string, characterId: CharacterId, isPlayer: boolean) {
+  constructor(
+    id: string,
+    characterId: CharacterId,
+    isPlayer: boolean,
+    opts?: {
+      isRemote?: boolean;
+      isRemoteHuman?: boolean;
+      peerId?: string | null;
+      displayName?: string;
+      isHostTag?: boolean;
+    }
+  ) {
     this.id = id;
     this.characterId = characterId;
     this.config = CHARACTERS[characterId];
     this.isPlayer = isPlayer;
+    this.isRemote = Boolean(opts?.isRemote);
+    this.isRemoteHuman = Boolean(opts?.isRemoteHuman);
+    this.peerId = opts?.peerId ?? null;
+    this.displayName = opts?.displayName ?? this.config.name;
     this.visual = buildKartVisual(characterId);
+    if (this.isRemoteHuman) {
+      this.visual.setPlayerNameTag(this.displayName, this.config.uiColor, Boolean(opts?.isHostTag));
+    }
   }
 
   public placeOnStartGrid(spline: TrackSpline, gridIndex: number, totalRacers: number): void {
@@ -195,7 +227,150 @@ export class KartController {
     this.trailingItem = null;
     this.incomingWarning = 'none';
 
+    this.remoteHasSnapshot = false;
+    this.remoteTargetPos.copy(this.position);
+    this.remoteTargetHeading = this.heading;
+    this.remoteTargetSpeed = 0;
+    this.remoteTargetSteer = 0;
     this.syncVisualTransform(0.016, 0);
+  }
+
+  public getNetworkSnapshot(): Omit<RemoteKartSnapshot, 'peerId' | 'receivedAt'> {
+    const isHit = this.hitSpinTimer > 0 || this.hitLaunchTimer > 0;
+    const isBoosting = this.boostTimer > 0 || this.invincibleTimer > 0;
+    let expr: ExpressionType = 'normal';
+    if (this.finished && this.rank <= 3) expr = 'win';
+    else if (isHit) expr = 'hit';
+    else if (this.tauntTimer > 0) expr = 'taunt';
+    else if (isBoosting || this.didTrick) expr = 'boost';
+    else if (this.driftDir !== 0) expr = 'drift';
+
+    return {
+      x: this.position.x,
+      y: this.position.y,
+      z: this.position.z,
+      heading: this.heading,
+      speed: this.speed,
+      steer: this.smoothSteer,
+      driftDir: this.driftDir,
+      driftLevel: this.driftLevel,
+      isBoosting,
+      isInvincible: this.invincibleTimer > 0,
+      isHit,
+      isTaunting: this.tauntTimer > 0,
+      lap: this.lap,
+      progress: this.raceProgress,
+      finished: this.finished,
+      finishTime: this.finishTime,
+      bestLapTime: this.bestLapTime,
+      expr,
+    };
+  }
+
+  public applyRemoteSnapshot(snap: RemoteKartSnapshot): void {
+    this.remoteTargetPos.set(snap.x, snap.y, snap.z);
+    this.remoteTargetHeading = snap.heading;
+    this.remoteTargetSpeed = snap.speed;
+    this.remoteTargetSteer = snap.steer;
+    this.remoteLastUpdateMs = snap.receivedAt;
+    this.remoteExpr = snap.expr;
+
+    this.driftDir = snap.driftDir;
+    this.driftLevel = snap.driftLevel;
+    this.boostTimer = snap.isBoosting ? 0.25 : 0;
+    this.invincibleTimer = snap.isInvincible ? 0.35 : 0;
+    this.hitSpinTimer = snap.isHit ? 0.28 : 0;
+    if (snap.isTaunting && this.tauntTimer <= 0) {
+      this.tauntTimer = 0.4;
+    }
+    this.lap = snap.lap;
+    this.raceProgress = snap.progress;
+    this.finished = snap.finished;
+    if (snap.finishTime > 0) this.finishTime = snap.finishTime;
+    if (Number.isFinite(snap.bestLapTime)) this.bestLapTime = snap.bestLapTime;
+
+    if (!this.remoteHasSnapshot) {
+      this.remoteHasSnapshot = true;
+      this.position.copy(this.remoteTargetPos);
+      this.heading = snap.heading;
+      this.speed = snap.speed;
+    }
+  }
+
+  public triggerRemoteTauntVisual(text: string, particles: ParticleSystem): void {
+    this.tauntTimer = this.tauntDuration;
+    this.visual.showComicBubble(text, this.config.uiColor, 1.55);
+    particles.emitTauntSparkles(
+      this.position.clone().add(new THREE.Vector3(0, 1.6, 0)),
+      this.config.uiColor
+    );
+  }
+
+  public isRemoteStale(nowMs: number, maxAgeMs = 1400): boolean {
+    return !this.remoteHasSnapshot || nowMs - this.remoteLastUpdateMs > maxAgeMs;
+  }
+
+  public stepRemoteInterpolation(
+    dt: number,
+    elapsed: number,
+    spline: TrackSpline,
+    particles: ParticleSystem
+  ): void {
+    if (this.tauntTimer > 0) this.tauntTimer = Math.max(0, this.tauntTimer - dt);
+    if (this.hitSpinTimer > 0) {
+      this.hitSpinTimer = Math.max(0, this.hitSpinTimer - dt);
+      this.hitSpinAngle += dt * 13.5;
+    } else {
+      this.hitSpinAngle *= Math.exp(-dt * 14);
+    }
+    this.visual.updateBubble(dt);
+
+    // Dead-reckoning prediction (clamped to 180ms so rubber-banding never overshoots!)
+    const ageSec = Math.min(0.18, Math.max(0, (Date.now() - this.remoteLastUpdateMs) / 1000));
+    const predX = this.remoteTargetPos.x + Math.sin(this.remoteTargetHeading) * this.remoteTargetSpeed * ageSec;
+    const predZ = this.remoteTargetPos.z + Math.cos(this.remoteTargetHeading) * this.remoteTargetSpeed * ageSec;
+    const predY = this.remoteTargetPos.y;
+
+    const distSq =
+      (predX - this.position.x) * (predX - this.position.x) +
+      (predZ - this.position.z) * (predZ - this.position.z);
+
+    if (distSq > 26 * 26) {
+      // Snap cleanly on teleport/rescue
+      this.position.set(predX, predY, predZ);
+      this.heading = this.remoteTargetHeading;
+    } else {
+      const alpha = 1 - Math.exp(-dt * 15);
+      this.position.x += (predX - this.position.x) * alpha;
+      this.position.y += (predY - this.position.y) * alpha;
+      this.position.z += (predZ - this.position.z) * alpha;
+      this.heading += this.wrapAngle(this.remoteTargetHeading - this.heading) * (1 - Math.exp(-dt * 16));
+    }
+
+    this.speed += (this.remoteTargetSpeed - this.speed) * (1 - Math.exp(-dt * 12));
+    this.smoothSteer += (this.remoteTargetSteer - this.smoothSteer) * (1 - Math.exp(-dt * 12));
+    this.forward.set(Math.sin(this.heading), 0, Math.cos(this.heading));
+
+    const proj = spline.projectPoint(this.position, this.splineIndex);
+    this.splineIndex = proj.sampleIndex;
+    this.trackT = proj.t;
+    this.lateralOffset = proj.lateralOffset;
+    this.isGrounded = this.position.y <= proj.surfacePos.y + 0.45;
+    this.up.lerp(this.isGrounded ? proj.up : new THREE.Vector3(0, 1, 0), 1 - Math.exp(-dt * 12)).normalize();
+
+    const targetDriftAngle = this.driftDir !== 0 ? -this.driftDir * 0.42 : 0;
+    this.driftVisualAngle += (targetDriftAngle - this.driftVisualAngle) * (1 - Math.exp(-dt * 10));
+    const speedFactor = THREE.MathUtils.clamp(Math.abs(this.speed) / 14, 0.15, 1.0);
+    const targetRoll =
+      this.driftDir !== 0
+        ? this.driftDir * 0.14 - this.smoothSteer * 0.05
+        : -this.smoothSteer * 0.09 * speedFactor;
+    this.smoothRoll += (targetRoll - this.smoothRoll) * (1 - Math.exp(-dt * 10));
+    this.smoothPitch += (0 - this.smoothPitch) * (1 - Math.exp(-dt * 10));
+
+    this.emitKartParticles(dt, elapsed, this.boostTimer > 0 || this.invincibleTimer > 0, this.invincibleTimer > 0, particles);
+    this.visual.character.setExpression(this.remoteExpr);
+    this.syncVisualTransform(dt, elapsed);
   }
 
   public updateCountdownRev(
