@@ -45,3 +45,10 @@ npm run dev
 ```bash
 npm run build
 ```
+
+---
+
+## 致谢与声明
+
+- 角色 GLB 3D 基础模型源自开源粉丝项目 [`shinree720-sys/chiikawa-forest-life`](https://github.com/shinree720-sys/chiikawa-forest-life)，经本项目进行丝绒 PBR 材质升级、绘本风描边与 6 态动态表情增强。
+- 《Chiikawa（吉伊卡哇）》角色版权归 Nagano / 讲谈社及官方制作委员会所有，本项目仅供个人学习与非商业粉丝娱乐体验。

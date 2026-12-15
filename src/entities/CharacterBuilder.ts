@@ -3,6 +3,7 @@ import { CHARACTERS } from '../data/characters';
 import { getCharacterFaceTextures } from '../textures/CharacterFaces';
 import { getProceduralTextures } from '../textures/ProceduralTextures';
 import { CharacterId, ExpressionType } from '../types/game';
+import { getLoadedCharacterAsset } from './CharacterModels';
 
 const OUTLINE_MAT = new THREE.MeshBasicMaterial({
   color: '#432F2B',
@@ -96,6 +97,187 @@ export interface CharacterRig {
 }
 
 export function buildCharacterRig(id: CharacterId): CharacterRig {
+  const loaded = getLoadedCharacterAsset(id);
+  if (loaded) {
+    return buildGlbCharacterRig(id, loaded);
+  }
+  return buildProceduralCharacterRig(id);
+}
+
+function buildGlbCharacterRig(
+  id: CharacterId,
+  asset: NonNullable<ReturnType<typeof getLoadedCharacterAsset>>
+): CharacterRig {
+  const cfg = CHARACTERS[id];
+  const tex = getProceduralTextures();
+
+  const root = new THREE.Group();
+  const bodyPivot = new THREE.Group();
+  root.add(bodyPivot);
+
+  // Clone pre-processed GLB character scene (reusing shared geometries for blazing FPS!)
+  const model = asset.template.clone(true);
+  model.scale.setScalar(1.06);
+  model.position.set(0, 0.01, 0.0);
+  bodyPivot.add(model);
+
+  // Clone Head's material so each racer can switch its 6 facial expressions independently!
+  let headMat: THREE.MeshPhysicalMaterial | null = null;
+  model.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || obj.name === '__outline__') return;
+    const mat = obj.material as THREE.MeshPhysicalMaterial;
+    if (mat && mat.map && !headMat) {
+      headMat = mat.clone();
+      obj.material = headMat;
+    }
+  });
+
+  // Grab articulated GLB parts (already joint-recentered in CharacterModels.ts!)
+  const earLObj = model.getObjectByName('Ear_L');
+  const earRObj = model.getObjectByName('Ear_R');
+  const earInnerL = model.getObjectByName('EarInner_L');
+  const earInnerR = model.getObjectByName('EarInner_R');
+  const armLObj = model.getObjectByName('Arm_L');
+  const armRObj = model.getObjectByName('Arm_R');
+  const tailObj = model.getObjectByName('Tail_Big') ?? model.getObjectByName('Tail');
+
+  // Record rest transforms so animations smoothly oscillate around each part's natural pose
+  const baseArmLRotX = armLObj?.rotation.x ?? 0;
+  const baseArmRRotX = armRObj?.rotation.x ?? 0;
+  const baseEarLRotX = earLObj?.rotation.x ?? 0;
+  const baseEarRRotX = earRObj?.rotation.x ?? 0;
+  const baseTailRotY = tailObj?.rotation.y ?? 0;
+
+  // Keep beloved signature mini-props on Kurimanju ("酒" cup) & Chiikawa (pink pochette)
+  let propGroup: THREE.Group | null = null;
+  if (id === 'kurimanju' && armRObj) {
+    propGroup = new THREE.Group();
+    const cup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.105, 0.095, 0.17, 14),
+      new THREE.MeshPhysicalMaterial({ map: tex.sakeCup, roughness: 0.3, clearcoat: 0.5 })
+    );
+    addToonOutline(cup, 1.08);
+    const liquid = new THREE.Mesh(
+      new THREE.CircleGeometry(0.088, 12),
+      new THREE.MeshStandardMaterial({ color: '#E8A848', roughness: 0.2 })
+    );
+    liquid.rotation.x = -Math.PI / 2;
+    liquid.position.y = 0.078;
+    propGroup.add(cup, liquid);
+    propGroup.position.set(0.06, -0.14, 0.14);
+    armRObj.add(propGroup);
+  }
+
+  // Head crown anchor (used by PodiumScene to place the golden champion crown cleanly on top!)
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.78, 0.0);
+  bodyPivot.add(headGroup);
+
+  const dummyEarL = new THREE.Group();
+  const dummyEarR = new THREE.Group();
+  const dummyArmL = new THREE.Group();
+  const dummyArmR = new THREE.Group();
+
+  let currentExpr: ExpressionType = 'normal';
+  const setExpression = (expr: ExpressionType) => {
+    if (currentExpr === expr) return;
+    currentExpr = expr;
+    if (headMat && asset.expressionTextures) {
+      headMat.map = asset.expressionTextures[expr];
+      headMat.needsUpdate = true;
+    }
+  };
+
+  let smoothYaw = 0;
+
+  const updateAnimation: CharacterRig['updateAnimation'] = ({
+    dt,
+    elapsed,
+    steerAngle,
+    speedRatio,
+    isAirborne,
+    isCheering,
+    isHit,
+    isTaunting = false,
+    tauntProgress = 0,
+  }) => {
+    // Expressive mochi body turns toward corners & dances on taunts/victory!
+    let targetYaw = steerAngle * 0.44;
+    if (isCheering) targetYaw = Math.sin(elapsed * 4.2) * 0.28;
+    else if (isTaunting) targetYaw = Math.sin(tauntProgress * Math.PI * 3) * 0.45;
+
+    smoothYaw += (targetYaw - smoothYaw) * (1 - Math.exp(-dt * 11));
+    bodyPivot.rotation.y = smoothYaw;
+
+    const tauntBounce = isTaunting ? Math.abs(Math.sin(tauntProgress * Math.PI * 4)) * 0.18 : 0;
+    const bounceAmp = isCheering ? 0.12 : 0.02 + speedRatio * 0.026;
+    const bounceFreq = isCheering ? 9.5 : 10 + speedRatio * 8;
+    bodyPivot.position.y = Math.sin(elapsed * bounceFreq) * bounceAmp + tauntBounce;
+    bodyPivot.rotation.z = isHit
+      ? Math.sin(elapsed * 22) * 0.24
+      : isTaunting
+        ? Math.sin(tauntProgress * Math.PI * 4) * 0.2
+        : -steerAngle * 0.15 + Math.sin(elapsed * 3.5) * 0.03;
+
+    // Articulated Ears wiggle dynamically with wind, jumps & taunts!
+    const earBack = isAirborne ? -0.36 : -(speedRatio * (cfg.earStyle === 'rabbit' ? 0.34 : 0.14));
+    const earAmp = isTaunting ? 0.32 : cfg.earStyle === 'rabbit' ? 0.15 : 0.07;
+    const earFreq = isTaunting ? 18 : 11 + speedRatio * 9;
+    const earWig = Math.sin(elapsed * earFreq) * earAmp;
+
+    if (earLObj) earLObj.rotation.x = baseEarLRotX + earBack + earWig;
+    if (earRObj) earRObj.rotation.x = baseEarRRotX + earBack - earWig * 0.9;
+    if (earInnerL) earInnerL.rotation.x = baseEarLRotX + earBack + earWig;
+    if (earInnerR) earInnerR.rotation.x = baseEarRRotX + earBack - earWig * 0.9;
+
+    // Articulated Arms reach forward to steer or shoot upward in cheers & taunts!
+    if (armLObj && armRObj) {
+      if (isCheering) {
+        armLObj.rotation.x = baseArmLRotX - 1.45 + Math.sin(elapsed * 11) * 0.35;
+        armRObj.rotation.x = baseArmRRotX - 1.45 - Math.sin(elapsed * 11) * 0.35;
+        armLObj.rotation.z = -0.35;
+        armRObj.rotation.z = 0.35;
+      } else if (isTaunting) {
+        if (id === 'kurimanju') {
+          armRObj.rotation.x = baseArmRRotX - 1.45;
+          armLObj.rotation.x = baseArmLRotX - 0.55;
+        } else {
+          armLObj.rotation.x = baseArmLRotX - 1.35 + Math.sin(elapsed * 18) * 0.38;
+          armRObj.rotation.x = baseArmRRotX - 1.35 - Math.sin(elapsed * 18) * 0.38;
+        }
+        armLObj.rotation.z = -0.3;
+        armRObj.rotation.z = 0.3;
+      } else {
+        // Seated driving grip reaching gently toward steering wheel!
+        armLObj.rotation.x = baseArmLRotX - 0.85 - steerAngle * 0.28;
+        armRObj.rotation.x = baseArmRRotX - 0.85 + steerAngle * 0.28;
+        armLObj.rotation.z = 0.22;
+        armRObj.rotation.z = -0.22;
+      }
+    }
+
+    if (tailObj) {
+      const wagFreq = isTaunting && id === 'momonga' ? 20 : 6 + speedRatio * 8;
+      const wagAmp = isTaunting && id === 'momonga' ? 0.52 : 0.2;
+      tailObj.rotation.y = baseTailRotY + Math.sin(elapsed * wagFreq) * wagAmp;
+    }
+  };
+
+  return {
+    root,
+    headGroup,
+    leftEar: dummyEarL,
+    rightEar: dummyEarR,
+    leftArm: dummyArmL,
+    rightArm: dummyArmR,
+    tail: null,
+    propGroup,
+    setExpression,
+    updateAnimation,
+  };
+}
+
+function buildProceduralCharacterRig(id: CharacterId): CharacterRig {
   const cfg = CHARACTERS[id];
   const faces = getCharacterFaceTextures(id);
   const tex = getProceduralTextures();

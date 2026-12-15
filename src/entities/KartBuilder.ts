@@ -144,33 +144,34 @@ export function buildKartVisual(characterId: CharacterId): KartVisualRig {
   noseBadge.position.set(0, 0.72, 1.56);
   chassisGroup.add(noseBadgeRim, noseBadge);
 
-  // Sleek translucent bubble windshield + chrome trim rim!
+  // Sleek low-profile roadster windshield + chrome trim rim (keeps driver face 100% clear!)
   const windshield = new THREE.Mesh(
-    new THREE.SphereGeometry(0.46, 18, 12, 0, Math.PI, 0, Math.PI * 0.46),
+    new THREE.SphereGeometry(0.38, 18, 12, 0, Math.PI, 0, Math.PI * 0.44),
     glassMat
   );
-  windshield.scale.set(1.05, 0.85, 0.65);
-  windshield.position.set(0, 0.94, 0.62);
-  windshield.rotation.x = -0.35;
+  windshield.scale.set(1.06, 0.68, 0.62);
+  windshield.position.set(0, 0.88, 0.66);
+  windshield.rotation.x = -0.32;
   chassisGroup.add(windshield);
 
   const shieldRim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.45, 0.022, 8, 22, Math.PI),
+    new THREE.TorusGeometry(0.38, 0.02, 8, 22, Math.PI),
     chromeMat
   );
-  shieldRim.position.set(0, 0.94, 0.63);
-  shieldRim.rotation.x = -0.35;
+  shieldRim.scale.set(1.06, 0.68, 1.0);
+  shieldRim.position.set(0, 0.88, 0.67);
+  shieldRim.rotation.x = -0.32;
   chassisGroup.add(shieldRim);
 
   // Detailed retro speedometer dashboard gauge facing the driver!
-  const gaugePod = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.16, 0.08, 16), darkFrameMat);
+  const gaugePod = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.15, 0.075, 16), darkFrameMat);
   gaugePod.rotation.x = Math.PI * 0.35;
-  gaugePod.position.set(0, 1.06, 0.56);
+  gaugePod.position.set(0, 0.99, 0.58);
   const gaugeFace = new THREE.Mesh(
-    new THREE.CircleGeometry(0.135, 16),
+    new THREE.CircleGeometry(0.125, 16),
     new THREE.MeshBasicMaterial({ map: tex.dashboardGauge })
   );
-  gaugeFace.position.set(0, 1.08, 0.515);
+  gaugeFace.position.set(0, 1.005, 0.535);
   gaugeFace.rotation.x = -0.45;
   gaugeFace.rotation.y = Math.PI;
   chassisGroup.add(gaugePod, gaugeFace);
@@ -287,10 +288,10 @@ export function buildKartVisual(characterId: CharacterId): KartVisualRig {
   chassisGroup.add(steerCol);
 
   const steeringWheel = new THREE.Group();
-  steeringWheel.position.set(0, 1.05, 0.35);
+  steeringWheel.position.set(0, 0.99, 0.38);
   steeringWheel.rotation.x = -0.62;
-  const wheelRing = new THREE.Mesh(new THREE.TorusGeometry(0.24, 0.044, 10, 20), seatLeatherMat);
-  const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.06, 12), accentMat);
+  const wheelRing = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.042, 10, 20), seatLeatherMat);
+  const wheelHub = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.06, 12), accentMat);
   wheelHub.rotation.x = Math.PI / 2;
   steeringWheel.add(wheelRing, wheelHub);
   chassisGroup.add(steeringWheel);
@@ -404,7 +405,7 @@ export function buildKartVisual(characterId: CharacterId): KartVisualRig {
 
   // 3. Cute sculpted plush Character sitting in the cockpit
   const character = buildCharacterRig(characterId);
-  character.root.position.set(0, 0.62, -0.14);
+  character.root.position.set(0, 0.68, -0.16);
   chassisGroup.add(character.root);
 
   // 4. Orbiting dizzy stars when hit

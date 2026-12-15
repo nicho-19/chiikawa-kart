@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ParticleSystem } from '../engine/ParticleSystem';
+import { cloneChimeraModel } from '../entities/CharacterModels';
 import { KartController, KartEvents } from '../entities/KartController';
 import { getProceduralTextures } from '../textures/ProceduralTextures';
 import { TrackSpline } from '../track/TrackSpline';
@@ -836,6 +837,15 @@ export class ItemSystem {
   }
 
   private createChimeraMesh(): THREE.Group {
+    const glbChimera = cloneChimeraModel();
+    if (glbChimera) {
+      const wrap = new THREE.Group();
+      glbChimera.position.y = -0.55;
+      glbChimera.scale.setScalar(1.15);
+      wrap.add(glbChimera);
+      return wrap;
+    }
+
     const g = new THREE.Group();
     const bodyMat = new THREE.MeshStandardMaterial({
       color: '#5C6EE6',

@@ -127,6 +127,7 @@ export class ShowcaseScene {
     this.currentKart.character.setExpression('taunt');
     this.currentKart.showComicBubble(cfg.tauntText, cfg.uiColor, 1.6);
     this.turntable.add(this.currentKart.root);
+    this.turntable.rotation.y = 0.32;
     this.popProgress = 0;
     this.previewTauntTimer = 1.45;
 
