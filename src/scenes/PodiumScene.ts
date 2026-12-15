@@ -32,10 +32,16 @@ export class PodiumScene {
     );
     this.scene.add(dome);
 
-    // Festive checkered circular plaza
+    // Glossy pastel checkered circular plaza
     const plaza = new THREE.Mesh(
       new THREE.CylinderGeometry(18, 19, 0.6, 48),
-      new THREE.MeshStandardMaterial({ color: '#FFFDF8', roughness: 0.4 })
+      new THREE.MeshPhysicalMaterial({
+        map: tex.stageChecker,
+        roughness: 0.34,
+        metalness: 0.04,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.28,
+      })
     );
     plaza.position.y = -0.3;
     plaza.receiveShadow = true;
@@ -74,8 +80,14 @@ export class PodiumScene {
     ];
     for (const b of blocks) {
       const box = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.22, 1.32, b.h, 24),
-        new THREE.MeshStandardMaterial({ color: b.color, roughness: 0.32, metalness: 0.16 })
+        new THREE.CylinderGeometry(1.22, 1.32, b.h, 28),
+        new THREE.MeshPhysicalMaterial({
+          color: b.color,
+          roughness: 0.28,
+          metalness: 0.22,
+          clearcoat: 0.68,
+          clearcoatRoughness: 0.2,
+        })
       );
       box.position.set(b.x, b.h * 0.5, 0);
       box.castShadow = true;

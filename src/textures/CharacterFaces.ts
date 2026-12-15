@@ -22,10 +22,12 @@ export function getCharacterFaceTextures(
 
 function renderFaceTexture(id: CharacterId, expr: ExpressionType): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 512;
+  canvas.width = 768;
+  canvas.height = 768;
   const ctx = canvas.getContext('2d')!;
-  ctx.clearRect(0, 0, 512, 512);
+  ctx.clearRect(0, 0, 768, 768);
+  // Crisp high-DPI 1.5x coordinate scale for razor-sharp storybook eyes & linework!
+  ctx.scale(1.5, 1.5);
 
   const cfg = CHARACTERS[id];
   const ink = '#3A2A28';

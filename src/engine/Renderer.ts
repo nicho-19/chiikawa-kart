@@ -207,12 +207,14 @@ export class GameRenderer {
     const panelSpecs =
       theme === 'night_rainbow'
         ? [
-            { pos: [10, 12, 8], color: '#C6E6FA', scale: [6, 3.5, 1] },
-            { pos: [-11, 8, -7], color: '#ECC4E4', scale: [5, 3.5, 1] },
+            { pos: [10, 12, 8], color: '#CCE8FC', scale: [7, 4, 1] },
+            { pos: [-11, 8, -7], color: '#EFC6E8', scale: [6, 3.8, 1] },
+            { pos: [0, 15, -9], color: '#FFF0C2', scale: [8, 3, 1] },
           ]
         : [
-            { pos: [11, 13, 8], color: '#FAF8EE', scale: [7, 4, 1] },
-            { pos: [-12, 9, -6], color: '#F9E6EE', scale: [6, 3.5, 1] },
+            { pos: [11, 13, 8], color: '#FFFBF0', scale: [8, 4.5, 1] },
+            { pos: [-12, 9, -6], color: '#FCE8F0', scale: [7, 4, 1] },
+            { pos: [2, 15, -10], color: '#DFF2FF', scale: [9, 3.8, 1] },
           ];
 
     for (const p of panelSpecs) {
@@ -234,16 +236,16 @@ export class GameRenderer {
 
   public setupSceneLighting(scene: THREE.Scene, theme: LightingTheme): void {
     scene.environment = this.getEnvironmentTexture(theme);
-    scene.environmentIntensity = theme === 'night_rainbow' ? 0.58 : 0.65;
+    scene.environmentIntensity = theme === 'night_rainbow' ? 0.68 : 0.78;
 
     const isPerf = this.quality === 'performance';
     const shadowRes = isPerf ? 512 : 2048;
 
     if (theme === 'day_meadow') {
-      const hemi = new THREE.HemisphereLight('#CAE8FC', '#96D48A', 0.96);
+      const hemi = new THREE.HemisphereLight('#C6E6FC', '#9AD68E', 0.98);
       scene.add(hemi);
 
-      const sun = new THREE.DirectionalLight('#FFF3DC', 1.72);
+      const sun = new THREE.DirectionalLight('#FFF0D4', 1.78);
       sun.position.set(55, 78, 38);
       sun.castShadow = true;
       sun.shadow.mapSize.set(shadowRes, shadowRes);

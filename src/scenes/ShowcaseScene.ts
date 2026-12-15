@@ -28,7 +28,13 @@ export class ShowcaseScene {
 
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(45, 48),
-      new THREE.MeshStandardMaterial({ color: '#FAF5F2', roughness: 0.65, metalness: 0.02 })
+      new THREE.MeshPhysicalMaterial({
+        map: tex.stageChecker,
+        roughness: 0.36,
+        metalness: 0.04,
+        clearcoat: 0.35,
+        clearcoatRoughness: 0.28,
+      })
     );
     floor.rotation.x = -Math.PI / 2;
     floor.position.y = -0.5;
@@ -36,13 +42,32 @@ export class ShowcaseScene {
     this.scene.add(floor);
 
     const pedestal = new THREE.Mesh(
-      new THREE.CylinderGeometry(3.2, 3.55, 0.56, 40),
-      new THREE.MeshStandardMaterial({ color: '#FAF8F4', roughness: 0.48, metalness: 0.04 })
+      new THREE.CylinderGeometry(3.2, 3.55, 0.56, 44),
+      new THREE.MeshPhysicalMaterial({
+        color: '#FFFDF9',
+        roughness: 0.28,
+        metalness: 0.06,
+        clearcoat: 0.68,
+        clearcoatRoughness: 0.2,
+      })
     );
     pedestal.position.y = -0.24;
     pedestal.receiveShadow = true;
     pedestal.castShadow = true;
     this.turntable.add(pedestal);
+
+    // Decorative golden stud gems studded around turntable bevel!
+    const studMat = new THREE.MeshStandardMaterial({
+      color: '#F5CE58',
+      roughness: 0.28,
+      metalness: 0.45,
+    });
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const stud = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), studMat);
+      stud.position.set(Math.cos(a) * 3.36, -0.22, Math.sin(a) * 3.36);
+      this.turntable.add(stud);
+    }
 
     // Restrained pastel rim ring (zero bloom glare!)
     this.ringMesh = new THREE.Mesh(

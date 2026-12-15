@@ -40,6 +40,7 @@ export class TrackSceneBuilder {
   private readonly lowPower: boolean;
 
   private boostMaterials: THREE.MeshStandardMaterial[] = [];
+  private riverNormalMap: THREE.Texture | null = null;
   private balloons: AnimatedBalloon[] = [];
   private windmillBlades: THREE.Object3D[] = [];
   private starRings: THREE.Object3D[] = [];
@@ -130,22 +131,29 @@ export class TrackSceneBuilder {
 
     const groundMat = new THREE.MeshStandardMaterial({
       map: tex.meadowGrass,
-      bumpMap: this.lowPower ? null : tex.meadowGrassBump,
-      bumpScale: 0.14,
-      roughness: 0.94,
+      normalMap: this.lowPower ? null : tex.meadowGrassNormal,
+      normalScale: new THREE.Vector2(0.42, 0.42),
+      roughness: 0.92,
       metalness: 0.0,
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.receiveShadow = true;
     this.root.add(ground);
 
-    // Sparkling storybook river flowing beneath the high wooden bridge
+    // Sparkling animated storybook river with rippling water NormalMap beneath the wooden bridge!
     const riverGeo = new THREE.PlaneGeometry(240, 62);
     riverGeo.rotateX(-Math.PI / 2);
-    const river = new THREE.Mesh(
-      riverGeo,
-      new THREE.MeshStandardMaterial({ color: '#79CCF2', roughness: 0.28, metalness: 0.1 })
-    );
+    this.riverNormalMap = tex.waterNormal;
+    const riverMat = new THREE.MeshPhysicalMaterial({
+      color: '#6AC4EE',
+      normalMap: this.riverNormalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughness: 0.16,
+      metalness: 0.08,
+      clearcoat: 0.8,
+      clearcoatRoughness: 0.14,
+    });
+    const river = new THREE.Mesh(riverGeo, riverMat);
     river.position.set(330, 0.2, 145);
     river.rotation.y = 0.22;
     this.root.add(river);
@@ -257,24 +265,27 @@ export class TrackSceneBuilder {
       0.0,
       1.0 / 18.0,
       isNight
-        ? new THREE.MeshStandardMaterial({
+        ? new THREE.MeshPhysicalMaterial({
             map: tex.rainbowRoad,
-            bumpMap: this.lowPower ? null : tex.rainbowRoadBump,
-            bumpScale: 0.05,
+            normalMap: this.lowPower ? null : tex.rainbowRoadNormal,
+            normalScale: new THREE.Vector2(0.45, 0.45),
             emissiveMap: tex.rainbowRoad,
             emissive: new THREE.Color('#E8ECFF'),
             emissiveIntensity: 0.16,
-            roughness: 0.38,
-            metalness: 0.08,
+            roughness: 0.28,
+            metalness: 0.1,
+            clearcoat: this.lowPower ? 0.2 : 0.65,
+            clearcoatRoughness: 0.24,
             transparent: true,
             opacity: 0.96,
           })
         : new THREE.MeshStandardMaterial({
             map: tex.meadowRoad,
-            bumpMap: this.lowPower ? null : tex.meadowRoadBump,
-            bumpScale: 0.08,
-            roughness: 0.8,
-            metalness: 0.03,
+            normalMap: this.lowPower ? null : tex.meadowRoadNormal,
+            normalScale: new THREE.Vector2(0.45, 0.45),
+            roughnessMap: tex.meadowRoadRoughness,
+            roughness: 0.95,
+            metalness: 0.04,
           })
     );
     roadMeshMain.receiveShadow = true;
@@ -297,10 +308,11 @@ export class TrackSceneBuilder {
           1.0 / 10.5,
           new THREE.MeshStandardMaterial({
             map: tex.bridgeRoad,
-            bumpMap: this.lowPower ? null : tex.bridgeRoadBump,
-            bumpScale: 0.12,
-            roughness: 0.82,
-            metalness: 0.02,
+            normalMap: this.lowPower ? null : tex.bridgeRoadNormal,
+            normalScale: new THREE.Vector2(0.7, 0.7),
+            roughnessMap: tex.bridgeRoadRoughness,
+            roughness: 0.92,
+            metalness: 0.03,
           })
         );
         bridgeMesh.receiveShadow = true;
@@ -1730,6 +1742,11 @@ export class TrackSceneBuilder {
   public update(dt: number, elapsed: number): void {
     for (const mat of this.boostMaterials) {
       if (mat.map) mat.map.offset.y -= dt * 2.2;
+    }
+
+    if (this.riverNormalMap) {
+      this.riverNormalMap.offset.x += dt * 0.12;
+      this.riverNormalMap.offset.y += dt * 0.05;
     }
 
     for (const ts of this.turnSigns) {
